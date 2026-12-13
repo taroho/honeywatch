@@ -9,9 +9,13 @@ from datetime import datetime
 from fastapi import APIRouter, Query
 
 from honeywatch.api.deps import AuthUser, DbSession
+from honeywatch.collector.events import EventType
 from honeywatch.db.repositories.attack import AttackEventRepository
 
 router = APIRouter(prefix="/events", tags=["events"])
+
+# リクエストデータ検索の最大文字数（spec 8）
+MAX_SEARCH_LENGTH = 200
 
 
 @router.get("")
@@ -24,6 +28,8 @@ async def list_events(
     source_ip: str | None = Query(default=None),
     since: datetime | None = Query(default=None),
     until: datetime | None = Query(default=None),
+    event_type: EventType | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=MAX_SEARCH_LENGTH),
 ) -> dict[str, object]:
     """攻撃イベント一覧を返す（ページネーション・フィルタ対応）.
 
@@ -34,6 +40,9 @@ async def list_events(
         source_ip: 送信元 IP フィルタ
         since: 開始日時フィルタ
         until: 終了日時フィルタ
+        event_type: イベントタイプフィルタ。EventType 以外の値は 422（spec 8）
+        q: リクエストデータ（raw_data）の部分一致検索。前後の空白を除き、空なら
+            絞り込まない（spec 8）
 
     Returns:
         イベント一覧とページネーション情報
@@ -44,6 +53,8 @@ async def list_events(
         source_ip=source_ip,
         since=since,
         until=until,
+        event_type=event_type.value if event_type is not None else None,
+        q=(q.strip() or None) if q is not None else None,
         page=page,
         per_page=per_page,
     )

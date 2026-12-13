@@ -22,7 +22,7 @@ Phase 1 MVP として、HoneyWatch の基盤を構築する。SSH / HTTP の Hon
 
 #### Acceptance Criteria
 
-1. WHEN 外部から SSH 接続が試みられる THEN THE SYSTEM SHALL 接続情報（送信元 IP、ポート、ユーザー名、パスワードハッシュ、タイムスタンプ、接続時間）をイベントとして記録する
+1. WHEN 外部から SSH 接続が試みられる THEN THE SYSTEM SHALL 接続情報（送信元 IP、ポート、ユーザー名、パスワード（平文）、タイムスタンプ、接続時間）をイベントとして記録する
 2. WHEN SSH 認証が試みられる THEN THE SYSTEM SHALL 常に認証を失敗させる（ログインを許可しない）
 
 ### Requirement 2: HTTP Honeypot

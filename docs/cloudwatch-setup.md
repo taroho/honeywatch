@@ -1,5 +1,7 @@
 # CloudWatch Logs 連携 セットアップ
 
+> **未実装:** 本書は spec `6-feat-cloudwatch-alerting` の設計に基づく手順書で、**アプリ側の機能はまだ実装されていない**（`alert/cloudwatch.py`、`CLOUDWATCH_*` 環境変数、Worker からの転送、boto3 依存はいずれも無い）。実装されるまで、本書の「.env の設定」「動作確認」「トラブルシュート」は実際の動作と一致しない。外部送信の現状は `docs/security.md` を参照。
+
 ## 概要
 
 HoneyWatch の CloudWatch 連携は、Event Worker が **分類済み**の攻撃イベント
@@ -149,7 +151,7 @@ Worker は DB 保存成功後、分類済みイベントを次の JSON 形式で
   "source_ip": "203.0.113.10",
   "destination_port": 22,
   "protocol": "ssh",
-  "event_type": "ssh_auth",
+  "event_type": "ssh_login_attempt",
   "attack_type": "brute_force",
   "severity": "HIGH"
 }

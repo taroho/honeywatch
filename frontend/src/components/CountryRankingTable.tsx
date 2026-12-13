@@ -7,7 +7,7 @@ import { UNKNOWN_COUNTRY_LABEL } from "../utils/format";
  * 国コードごとの Attack_Event 件数を降順ランキングで表示する。
  * RiskRankingTable と同じ見た目（bg-hw-card のカード + table）を踏襲する。
  *
- * - 上位最大 20 か国を表示する（Requirement 4.5）。
+ * - 上位最大 10 か国を表示する（spec 5.02。spec 4 の Requirement 4.5 では 20）。
  * - `country_code` が "UNKNOWN" の区分は「不明」と表示する。
  *   国名は CountryCount に含まれないため、国コードをそのまま表示する。
  * - data が空の場合は集計対象データが無い旨を表示する（Requirement 4.6）。
@@ -17,8 +17,8 @@ interface CountryRankingTableProps {
   loading: boolean;
 }
 
-/** 上位表示件数の上限（Requirement 4.5） */
-const MAX_COUNTRIES = 20;
+/** 上位表示件数の上限（spec 5.02） */
+export const MAX_COUNTRIES = 10;
 
 /** 国コードを表示用文字列に整形する（"UNKNOWN" は「不明」） */
 function formatCountryCode(countryCode: string): string {
@@ -34,7 +34,7 @@ export function CountryRankingTable({ data, loading }: CountryRankingTableProps)
     );
   }
 
-  // 上位最大 20 か国のみ表示する
+  // 上位最大 MAX_COUNTRIES か国のみ表示する
   const rows = data.slice(0, MAX_COUNTRIES);
 
   return (

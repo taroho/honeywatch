@@ -430,3 +430,16 @@ PowerShell → WSL の二重解釈により、`uv run pytest` を直接呼ぶと
 
 - プロパティテストで入力空間を広く覆い、example/edge テストで境界・固定構造・既存機構の再利用を補完する。ユニットテストは過剰に増やさず、固定テンプレート・境界・回帰確認に限定する。
 - 変更後は `uv run pytest` / `uv run mypy .` / `uv run ruff check <変更ファイル>` を上記 WSL 手順で実行し、既存テストの回帰が無いことを確認する。
+
+## 追補（2026-12-12）: 実装後に変更した挙動
+
+監査（`docs/audit-2026-12-12.md` の D30 / D32）を受けて、次の 2 点を変更した。
+
+1. **Content-Type による解析の切り替え（D30）**
+   - `_extract_credentials(raw_body, content_type)` は Content-Type を見て解析方法を選ぶ。
+     - `application/x-www-form-urlencoded`、または Content-Type なし: form として解析する（Content-Type を付けないボットが多いため、なしも form 扱い）。
+     - `application/json`（`+json` を含む）: JSON オブジェクトの `email` / `password` の文字列値を取り出す。JSON で送られたログイン試行も構造化して記録し、credential_attack の判定に使えるようにするため。
+     - それ以外（multipart、text/plain 等）: 解析せず `parsed=False`。
+   - 空ボディ、不正な UTF-8 / JSON、オブジェクトでない JSON も `parsed=False`（tasks.md 4.5 の期待に合わせた）。
+2. **405 のときもイベントを記録する（D32）**
+   - GET / POST 以外のメソッドで `/login` に来たアクセスは、`http_request`（`status_code=405`）として記録してから 405 を返す。他のパスと同じ「全リクエストを記録する」方針に合わせた（本書の Error Handling の記述どおり）。1 MB を超えるボディは body_preview を保存しない。

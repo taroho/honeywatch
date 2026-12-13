@@ -90,9 +90,7 @@ def test_property_timeline_granularity_clamped_for_long_periods(
     with patch(_REPO_PATH) as repo_cls:
         repo = repo_cls.return_value
         repo.get_timeline = AsyncMock(return_value=[])
-        response = client.get(
-            f"{_BASE}/timeline", params={"period": period, "interval": interval}
-        )
+        response = client.get(f"{_BASE}/timeline", params={"period": period, "interval": interval})
 
     assert response.status_code == 200
     repo.get_timeline.assert_awaited_once()
@@ -197,9 +195,7 @@ def test_timeline_interval_5m_preserved_for_24h(client: TestClient) -> None:
     with patch(_REPO_PATH) as repo_cls:
         repo = repo_cls.return_value
         repo.get_timeline = AsyncMock(return_value=[])
-        response = client.get(
-            f"{_BASE}/timeline", params={"period": "24h", "interval": "5m"}
-        )
+        response = client.get(f"{_BASE}/timeline", params={"period": "24h", "interval": "5m"})
 
     assert response.status_code == 200
     assert _await_kwargs(repo.get_timeline)["interval_minutes"] == 5
@@ -245,9 +241,7 @@ def test_property_timeline_monthly_for_long_periods(
     with patch(_REPO_PATH) as repo_cls:
         repo = repo_cls.return_value
         repo.get_timeline = AsyncMock(return_value=[])
-        response = client.get(
-            f"{_BASE}/timeline", params={"period": period, "interval": interval}
-        )
+        response = client.get(f"{_BASE}/timeline", params={"period": period, "interval": interval})
 
     assert response.status_code == 200
     repo.get_timeline.assert_awaited_once()
@@ -278,9 +272,7 @@ def test_property_timeline_short_periods_respect_interval(
     with patch(_REPO_PATH) as repo_cls:
         repo = repo_cls.return_value
         repo.get_timeline = AsyncMock(return_value=[])
-        response = client.get(
-            f"{_BASE}/timeline", params={"period": period, "interval": interval}
-        )
+        response = client.get(f"{_BASE}/timeline", params={"period": period, "interval": interval})
 
     assert response.status_code == 200
     kwargs = _await_kwargs(repo.get_timeline)
@@ -304,9 +296,7 @@ def test_timeline_all_month_sentinel_ignores_interval(client: TestClient) -> Non
     with patch(_REPO_PATH) as repo_cls:
         repo = repo_cls.return_value
         repo.get_timeline = AsyncMock(return_value=[])
-        response = client.get(
-            f"{_BASE}/timeline", params={"period": "all", "interval": "5m"}
-        )
+        response = client.get(f"{_BASE}/timeline", params={"period": "all", "interval": "5m"})
 
     assert response.status_code == 200
     assert _await_kwargs(repo.get_timeline)["interval_minutes"] == _MONTH_SENTINEL

@@ -3,8 +3,9 @@
 Brute Force / Port Scan の判定に必要な「時間窓内の試行回数」と
 「接続した宛先ポートの集合」を Redis で管理する。
 
-- 試行回数: Sorted Set（スコア=タイムスタンプ）で時間窓内の件数をカウント
-- 宛先ポート: Set で保持
+- 試行回数: Sorted Set（スコア=タイムスタンプ）で Brute Force の時間窓内の件数をカウント
+- 宛先ポート: Sorted Set（メンバー=ポート、スコア=最終接続時刻）で Port Scan の
+  時間窓内に接続したポートの集合を求める
 
 いずれも TTL を設定し、古いデータは自動的に消える。
 Redis 取得失敗時は空の IPContext を返す（degraded 動作）。
@@ -22,7 +23,10 @@ logger = get_logger(__name__)
 
 # Redis キーのプレフィックス
 ATTEMPTS_KEY_PREFIX = "honeywatch:ipctx:attempts:"
-PORTS_KEY_PREFIX = "honeywatch:ipctx:ports:"
+# 宛先ポートは時間窓を効かせるため Sorted Set で保持する。旧実装の Set 型キー
+# （honeywatch:ipctx:ports:）と型が衝突しないよう別プレフィックスにしている。
+# 旧キーは TTL で自然に消える。
+PORTS_KEY_PREFIX = "honeywatch:ipctx:portsz:"
 
 # データ保持期間（秒）— 時間窓より十分長く取る
 CONTEXT_TTL = 3600
@@ -59,6 +63,7 @@ class IPContextStore:
         source_ip: str,
         destination_port: int,
         time_window: int = 600,
+        port_time_window: int = 300,
     ) -> IPContext:
         """イベントを記録し、更新後の IPContext を返す.
 
@@ -68,7 +73,8 @@ class IPContextStore:
         Args:
             source_ip: 送信元 IP
             destination_port: 宛先ポート
-            time_window: 試行回数を集計する時間窓（秒）
+            time_window: 試行回数を集計する時間窓（秒）。Brute Force 用。
+            port_time_window: 接続ポートを集計する時間窓（秒）。Port Scan 用。
 
         Returns:
             更新後の IPContext
@@ -80,6 +86,8 @@ class IPContextStore:
 
             now = time.time()
             window_start = now - time_window
+            port_window_start = now - port_time_window
+            ttl = max(CONTEXT_TTL, time_window, port_time_window)
 
             attempts_key = f"{ATTEMPTS_KEY_PREFIX}{source_ip}"
             ports_key = f"{PORTS_KEY_PREFIX}{source_ip}"
@@ -92,20 +100,22 @@ class IPContextStore:
             pipe.zremrangebyscore(attempts_key, 0, window_start)
             # 時間窓内の試行回数を取得
             pipe.zcard(attempts_key)
-            # 接続ポートを Set に追加
-            pipe.sadd(ports_key, destination_port)
-            # ポート集合を取得
-            pipe.smembers(ports_key)
+            # 接続ポートを記録（同じポートはスコア=最終接続時刻を更新）
+            pipe.zadd(ports_key, {str(destination_port): now})
+            # Port Scan の時間窓外のポートを削除
+            pipe.zremrangebyscore(ports_key, 0, port_window_start)
+            # 時間窓内のポート集合を取得
+            pipe.zrange(ports_key, 0, -1)
             # TTL 設定
-            pipe.expire(attempts_key, CONTEXT_TTL)
-            pipe.expire(ports_key, CONTEXT_TTL)
+            pipe.expire(attempts_key, ttl)
+            pipe.expire(ports_key, ttl)
 
             results = await pipe.execute()
 
             # results[2] = zcard の結果（試行回数）
             recent_attempts = int(results[2])
-            # results[4] = smembers の結果（ポート集合）
-            distinct_ports = {int(p) for p in results[4]}
+            # results[5] = zrange の結果（時間窓内のポート集合）
+            distinct_ports = {int(p) for p in results[5]}
 
             return IPContext(
                 recent_attempts=recent_attempts,

@@ -34,7 +34,7 @@
 | ライブラリ | 用途 |
 |-----------|------|
 | Redis | イベントキュー / キャッシュ |
-| Celery | 非同期タスク（攻撃分類、アラート送信等） |
+| Redis Stream + asyncio Worker | 非同期処理（Honeypot → Worker のイベント受け渡し、攻撃分類）。Celery は使っていない |
 
 ### フロントエンド（Dashboard）
 
@@ -42,7 +42,7 @@
 |-----------|------|
 | React | Dashboard UI |
 | TypeScript | 型安全なフロントエンド開発 |
-| Recharts or Chart.js | グラフ・可視化 |
+| Recharts | グラフ・可視化 |
 | TailwindCSS | スタイリング |
 
 ### AI / セキュリティインテリジェンス（Phase 3-4）
@@ -50,13 +50,23 @@
 | ライブラリ | 用途 |
 |-----------|------|
 | OpenAI API / LLM | 攻撃ログ要約・分析 |
-| GeoIP2 (MaxMind) | IP ジオロケーション |
+| GeoIP2 / maxminddb (MaxMind) | IP ジオロケーション（実装済み。ローカルの .mmdb を参照） |
 
 ### 通知（Phase 3）
 
 | ライブラリ | 用途 |
 |-----------|------|
-| httpx | Slack / Discord Webhook 通知 |
+| httpx | Slack / Discord Webhook 通知（予定。現状 src では未使用で、テストの TestClient が利用） |
+
+### その他の主要ライブラリ
+
+| ライブラリ | 用途 |
+|-----------|------|
+| structlog | 構造化ログ |
+| PyYAML | 検知ルール（config/detection_rules.yaml）の読み込み |
+| hypothesis | プロパティベーステスト |
+| testcontainers | 実 PostgreSQL / Redis を使う結合テスト |
+| Vitest + React Testing Library | フロントエンドのテスト |
 
 ## データベース
 
@@ -72,15 +82,15 @@
 
 | 操作 | コマンド |
 |------|---------|
-| 依存インストール | `uv sync` |
+| 依存インストール | `uv sync --extra dev`（pytest / ruff / mypy などは dev extras にある） |
 | 開発サーバー起動（API） | `uv run uvicorn honeywatch.api.main:app --reload` |
 | Honeypot 起動 | `uv run python -m honeywatch.honeypot` |
 | マイグレーション実行 | `uv run alembic upgrade head` |
 | マイグレーション作成 | `uv run alembic revision --autogenerate -m "description"` |
-| テスト実行 | `uv run pytest` |
+| テスト実行 | `uv run pytest`（E2E は `-m e2e`、フロントは `cd frontend && npm test`） |
 | リント | `uv run ruff check .` |
 | フォーマット | `uv run ruff format .` |
-| 型チェック | `uv run mypy .` |
+| 型チェック | `uv run mypy src/` |
 | フロントエンド開発 | `cd frontend && npm run dev` |
 | フロントエンドビルド | `cd frontend && npm run build` |
 

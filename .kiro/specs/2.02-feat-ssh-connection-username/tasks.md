@@ -8,15 +8,15 @@
 
 ## Tasks
 
-- [ ] 1. 接続ユーザー名の保存と ssh_connection への付与を実装する
-  - [ ] 1.1 `SSHHoneypotServer.__init__` に接続ユーザー名保持属性を追加する
+- [x] 1. 接続ユーザー名の保存と ssh_connection への付与を実装する
+  - [x] 1.1 `SSHHoneypotServer.__init__` に接続ユーザー名保持属性を追加する
     - `src/honeywatch/honeypot/ssh.py` の `__init__` 末尾に `self._username: str = ""` を追加する
     - `begin_auth` が一度も呼ばれずに切断された接続でも初期値の空文字を保持できるよう、初期値は空文字（`str`）とする
     - 属性の意図（begin_auth で保存する接続ユーザー名。未取得時は空文字のまま connection_lost に到達する）をコメントで明記する
     - _Requirements: 1.3_
     - _design Property: Property 1（初期値・型保証の前提）, Property 3_
 
-  - [ ] 1.2 `SSHHoneypotServer.begin_auth` で接続ユーザー名を保存する
+  - [x] 1.2 `SSHHoneypotServer.begin_auth` で接続ユーザー名を保存する
     - 引数 `username` を `self._username` に代入してから、既存どおり `return True` する
     - asyncssh の仕様上 `begin_auth` は同一接続で複数回呼ばれ得るため、単純代入で「最後に受け取った値」を保持する方針をコメントで明記する
     - シグネチャ（`begin_auth(self, username: str) -> bool`）と戻り値（`True`）は変更しない
@@ -24,7 +24,7 @@
     - _Requirements: 1.1, 1.2_
     - _design Property: Property 1_
 
-  - [ ] 1.3 `SSHHoneypotServer.connection_lost` の `ssh_connection` の raw_data にユーザー名を付与する
+  - [x] 1.3 `SSHHoneypotServer.connection_lost` の `ssh_connection` の raw_data にユーザー名を付与する
     - 既存の `raw_data` dict（`client_version` / `connection_duration` / `auth_attempts`）に `"connection_username": self._username` を追加する
     - キー名は `"username"` ではなく `"connection_username"` とする（分類器 `_is_credential_attack` が `raw_data.get("username")` で `None` を得て素通りし、`credential_attack` の誤判定を回避するため）
     - キー名選定理由・既存フィールド維持・二重記録防止（`self._attempts == 0` のときのみ発行）・同期→async ブリッジは 2.01 のまま変更しないことをコメントで明記する
@@ -32,7 +32,7 @@
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 3.1, 3.2, 3.3_
     - _design Property: Property 1, Property 2, Property 3_
 
-- [ ] 2. Checkpoint - 静的解析と変更範囲の確認
+- [x] 2. Checkpoint - 静的解析と変更範囲の確認
   - `ruff check src/honeywatch/honeypot/ssh.py`（またはプロジェクト全体）でリントエラーがないことを確認する
   - `ruff format src/honeywatch/honeypot/ssh.py` を実行しフォーマット差分がないことを確認する
   - `mypy src/honeywatch/honeypot/ssh.py`（または設定に従いプロジェクト全体）で型エラーがないことを確認する

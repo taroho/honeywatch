@@ -114,7 +114,7 @@
   - Ensure all tests pass, ask the user if questions arise.
 
 - [x] 9. 分類器: HTTP 認証情報攻撃の分類と SSH 回帰防止
-  - [ ] 9.1 `_is_credential_attack` を protocol 分岐に変更する
+  - [x] 9.1 `_is_credential_attack` を protocol 分岐に変更する
     - `src/honeywatch/detection/classifier.py` の `_is_credential_attack` を protocol 分岐へ変更する: `ssh` は既存ロジック（`username in rule.usernames` または `password in rule.passwords`）を完全温存
     - `http` かつ `event_type == "http_login_attempt"` のとき、`rule.http_enabled` が True であれば非空 email が `rule.emails` に、または非空 password が `rule.passwords` に完全一致する場合に credential_attack と判定、`http_enabled` が False・空文字・None は非該当
     - `http_request`（通常）は従来どおり credential_attack に該当しない

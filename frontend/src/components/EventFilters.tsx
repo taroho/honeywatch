@@ -1,11 +1,11 @@
 import { useState } from "react";
-import type { EventListFilters } from "../types";
+import type { EventListFilters, EventType } from "../types";
 
 /**
  * イベント一覧のフィルタ入力コンポーネント。
  *
- * protocol（ssh / http / 未指定）・source_ip・期間（開始 / 終了）の
- * 入力 UI を提供する。ローカルの入力 state を保持し、「適用」操作で
+ * protocol（ssh / http / 未指定）・イベントタイプ・source_ip・期間（開始 / 終了）・
+ * リクエストデータ検索の入力 UI を提供する（イベントタイプと検索は spec 8）。ローカルの入力 state を保持し、「適用」操作で
  * 空欄を除いた filters を構築して onChange に渡す。「クリア」操作では
  * 入力を初期化したうえで onChange({}) を呼び、全フィルタを解除する。
  *
@@ -25,6 +25,33 @@ const PROTOCOL_OPTIONS = [
   { value: "ssh", label: "SSH" },
   { value: "http", label: "HTTP" },
 ] as const;
+
+/** イベントタイプの選択肢（spec 8）。protocol を選ぶと、そのプロトコルのものだけを出す */
+export const EVENT_TYPE_OPTIONS: ReadonlyArray<{
+  value: EventType;
+  label: string;
+  protocol: "ssh" | "http";
+}> = [
+  { value: "ssh_connection", label: "SSH 接続（認証なし）", protocol: "ssh" },
+  { value: "ssh_login_attempt", label: "SSH ログイン試行", protocol: "ssh" },
+  { value: "http_request", label: "HTTP リクエスト", protocol: "http" },
+  { value: "http_login_attempt", label: "HTTP ログイン試行", protocol: "http" },
+];
+
+/** リクエストデータ検索の最大文字数（API の上限と同じ） */
+export const MAX_SEARCH_LENGTH = 200;
+
+function isEventType(value: string): value is EventType {
+  return EVENT_TYPE_OPTIONS.some((opt) => opt.value === value);
+}
+
+/** protocol と矛盾しないイベントタイプか（protocol 未指定ならすべて可） */
+function matchesProtocol(eventType: EventType, protocol: string): boolean {
+  if (protocol !== "ssh" && protocol !== "http") return true;
+  return EVENT_TYPE_OPTIONS.some(
+    (opt) => opt.value === eventType && opt.protocol === protocol
+  );
+}
 
 /**
  * ISO8601 文字列を <input type="datetime-local"> が扱える
@@ -62,6 +89,20 @@ export function EventFilters({ filters, onChange }: EventFiltersProps) {
   const [sourceIp, setSourceIp] = useState<string>(filters.source_ip ?? "");
   const [since, setSince] = useState<string>(isoToLocalInput(filters.since));
   const [until, setUntil] = useState<string>(isoToLocalInput(filters.until));
+  const [eventType, setEventType] = useState<string>(filters.event_type ?? "");
+  const [query, setQuery] = useState<string>(filters.q ?? "");
+
+  // protocol を変えたとき、矛盾するイベントタイプの選択は外す
+  const handleProtocolChange = (next: string) => {
+    setProtocol(next);
+    if (isEventType(eventType) && !matchesProtocol(eventType, next)) {
+      setEventType("");
+    }
+  };
+
+  const visibleEventTypes = EVENT_TYPE_OPTIONS.filter((opt) =>
+    matchesProtocol(opt.value, protocol)
+  );
 
   // 「適用」: 空欄を除いた filters を構築して親へ通知する
   const handleApply = () => {
@@ -81,6 +122,13 @@ export function EventFilters({ filters, onChange }: EventFiltersProps) {
     if (untilIso) {
       next.until = untilIso;
     }
+    if (isEventType(eventType) && matchesProtocol(eventType, protocol)) {
+      next.event_type = eventType;
+    }
+    const trimmedQuery = query.trim();
+    if (trimmedQuery) {
+      next.q = trimmedQuery;
+    }
     onChange(next);
   };
 
@@ -90,6 +138,8 @@ export function EventFilters({ filters, onChange }: EventFiltersProps) {
     setSourceIp("");
     setSince("");
     setUntil("");
+    setEventType("");
+    setQuery("");
     onChange({});
   };
 
@@ -113,10 +163,33 @@ export function EventFilters({ filters, onChange }: EventFiltersProps) {
           <select
             id="filter-protocol"
             value={protocol}
-            onChange={(e) => setProtocol(e.target.value)}
+            onChange={(e) => handleProtocolChange(e.target.value)}
             className="bg-hw-bg border border-hw-border rounded px-3 py-1.5 text-sm text-gray-200 focus:outline-none focus:border-hw-accent"
           >
             {PROTOCOL_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* イベントタイプ（spec 8） */}
+        <div className="flex flex-col gap-1">
+          <label
+            htmlFor="filter-event-type"
+            className="text-xs font-medium text-gray-400"
+          >
+            イベントタイプ
+          </label>
+          <select
+            id="filter-event-type"
+            value={eventType}
+            onChange={(e) => setEventType(e.target.value)}
+            className="bg-hw-bg border border-hw-border rounded px-3 py-1.5 text-sm text-gray-200 focus:outline-none focus:border-hw-accent"
+          >
+            <option value="">すべて</option>
+            {visibleEventTypes.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -173,6 +246,25 @@ export function EventFilters({ filters, onChange }: EventFiltersProps) {
             value={until}
             onChange={(e) => setUntil(e.target.value)}
             className="bg-hw-bg border border-hw-border rounded px-3 py-1.5 text-sm text-gray-200 focus:outline-none focus:border-hw-accent"
+          />
+        </div>
+
+        {/* リクエストデータ検索（spec 8） */}
+        <div className="flex flex-col gap-1 flex-1 min-w-[16rem]">
+          <label
+            htmlFor="filter-query"
+            className="text-xs font-medium text-gray-400"
+          >
+            リクエストデータ検索
+          </label>
+          <input
+            id="filter-query"
+            type="search"
+            value={query}
+            maxLength={MAX_SEARCH_LENGTH}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="例: wget / wp-login / root（部分一致）"
+            className="bg-hw-bg border border-hw-border rounded px-3 py-1.5 text-sm text-gray-200 font-mono placeholder:text-gray-600 focus:outline-none focus:border-hw-accent"
           />
         </div>
 

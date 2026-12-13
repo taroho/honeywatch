@@ -11,13 +11,17 @@ from pathlib import Path
 
 import asyncssh
 
-from honeywatch.collector.events import AttackEvent, SSHEventData
+from honeywatch.collector.events import AttackEvent, EventType, SSHEventData
 from honeywatch.collector.handler import EventQueue
 from honeywatch.core.config import get_settings
 from honeywatch.core.logging import get_logger
 from honeywatch.honeypot.base import BaseHoneypot
 
 logger = get_logger(__name__)
+
+# 同時に受け付ける SSH 接続数の上限（セキュリティ精査 M1）。
+# 超えた接続は記録せずにすぐ切断し、大量接続でメモリを使い切られるのを防ぐ。
+MAX_CONCURRENT_CONNECTIONS = 256
 
 
 class SSHHoneypotServer(asyncssh.SSHServer):
@@ -51,10 +55,25 @@ class SSHHoneypotServer(asyncssh.SSHServer):
         # begin_auth が呼ばれない接続（純粋なポートスキャン・バナー取得のみ）では
         # 空文字のまま connection_lost に到達する（Requirement 1.3 / 2.3）。
         self._username: str = ""
+        # 同時接続数の上限で拒否した接続かどうか（拒否した接続は記録しない）
+        self._rejected = False
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
-        """接続が確立されたときに呼ばれる."""
+        """接続が確立されたときに呼ばれる.
+
+        同時接続数が MAX_CONCURRENT_CONNECTIONS に達している場合は、
+        記録せずにすぐ切断する（セキュリティ精査 M1）。
+        """
         self._conn = conn
+        if not self._honeypot._register_connection():
+            self._rejected = True
+            logger.warning(
+                "ssh_honeypot.connection_rejected",
+                reason="too_many_connections",
+                limit=MAX_CONCURRENT_CONNECTIONS,
+            )
+            conn.abort()
+            return
         peername = conn.get_extra_info("peername")
         if peername:
             self._peer_addr = (peername[0], peername[1])
@@ -82,6 +101,11 @@ class SSHHoneypotServer(asyncssh.SSHServer):
         ssh_login_attempt として記録済みのため、ここでは ssh_connection を
         発行しない。これにより既存の認証試行記録挙動を保存する。
         """
+        # 同時接続数の上限で拒否した接続は数えておらず、記録もしない（M1）。
+        if self._rejected:
+            return
+        self._honeypot._release_connection()
+
         # 既存の debug ログ出力は維持する（挙動保存）。
         logger.debug(
             "ssh_honeypot.connection_lost",
@@ -133,7 +157,7 @@ class SSHHoneypotServer(asyncssh.SSHServer):
             source_port=source_port,
             destination_port=self._honeypot.port,
             protocol="ssh",
-            event_type="ssh_connection",
+            event_type=EventType.SSH_CONNECTION,
             raw_data=raw_data,
         )
 
@@ -206,9 +230,7 @@ class SSHHoneypotServer(asyncssh.SSHServer):
         # 認証段階まで到達していれば交換は完了しているため確実に取得できる。
         # 取得できなかった場合は既存の値（多くは空文字）を維持する。
         if self._conn is not None:
-            self._client_version = self._conn.get_extra_info(
-                "client_version", self._client_version
-            )
+            self._client_version = self._conn.get_extra_info("client_version", self._client_version)
 
         # パスワードを平文で記録（攻撃パターン分析・辞書攻撃傾向の可視化に使用）
         # リスク認識: DB 漏洩時に攻撃者のパスワードリストとして悪用される可能性がある
@@ -234,7 +256,7 @@ class SSHHoneypotServer(asyncssh.SSHServer):
             source_port=source_port,
             destination_port=self._honeypot.port,
             protocol="ssh",
-            event_type="ssh_login_attempt",
+            event_type=EventType.SSH_LOGIN_ATTEMPT,
             raw_data=ssh_data.model_dump(),
         )
 
@@ -288,6 +310,19 @@ class SSHHoneypot(BaseHoneypot):
         self._timeout = settings.honeypot.ssh_timeout
         # クライアントに広告するサーバーバナー（OpenSSH 等を偽装）
         self._server_version = settings.honeypot.ssh_server_version
+        # 現在の同時接続数（MAX_CONCURRENT_CONNECTIONS と比較する）
+        self._active_connections = 0
+
+    def _register_connection(self) -> bool:
+        """新しい接続を数える。上限に達していれば数えずに False を返す."""
+        if self._active_connections >= MAX_CONCURRENT_CONNECTIONS:
+            return False
+        self._active_connections += 1
+        return True
+
+    def _release_connection(self) -> None:
+        """切断された接続を数から外す."""
+        self._active_connections = max(0, self._active_connections - 1)
 
     @property
     def name(self) -> str:

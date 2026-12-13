@@ -106,9 +106,7 @@ class AttackEventModel(Base):
     )
 
     # 複合インデックス: タイムライン + プロトコル別表示の高速化
-    __table_args__ = (
-        Index("ix_attack_events_timestamp_protocol", "timestamp", "protocol"),
-    )
+    __table_args__ = (Index("ix_attack_events_timestamp_protocol", "timestamp", "protocol"),)
 
     def __repr__(self) -> str:
         """デバッグ用の文字列表現."""

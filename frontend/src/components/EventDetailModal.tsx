@@ -13,6 +13,8 @@ interface EventDetailModalProps {
   event: AttackEvent | null;
   /** モーダルを閉じるためのコールバック */
   onClose: () => void;
+  /** 「この IP の詳細」押下時に呼ばれる（任意。指定時のみボタンを表示） */
+  onSelectIp?: (ip: string) => void;
 }
 
 /**
@@ -37,7 +39,7 @@ function formatRawData(rawData: Record<string, unknown> | undefined | null): {
   }
 }
 
-export function EventDetailModal({ event, onClose }: EventDetailModalProps) {
+export function EventDetailModal({ event, onClose, onSelectIp }: EventDetailModalProps) {
   // Esc キーでモーダルを閉じる。event の有無に応じてリスナーを登録/解除する
   useEffect(() => {
     // event が無いときはリスナーを張らない
@@ -128,6 +130,18 @@ export function EventDetailModal({ event, onClose }: EventDetailModalProps) {
               </div>
             ))}
           </dl>
+          {onSelectIp && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onSelectIp(event.source_ip);
+              }}
+              className="mt-3 px-3 py-1 rounded text-xs font-medium bg-hw-accent text-white"
+            >
+              この IP の詳細を見る
+            </button>
+          )}
         </div>
 
         {/* リクエスト内容（raw_data） */}

@@ -1,5 +1,9 @@
 import type { GeoLocation } from "../types";
 import { formatCountry } from "../utils/format";
+import { IpLink } from "./IpLink";
+
+/** 表示件数の上限（spec 5.02）。取得は地図と共用の 20 件のまま、表は上位 10 件に絞る */
+export const MAX_TOP_IPS = 10;
 
 /**
  * TopIPsTable が表示に必要とする最小のエントリ形状。
@@ -26,9 +30,11 @@ interface TopIPsTableProps {
   /** 表示対象の IP エントリ配列。各要素は任意で geo（地理情報）を持てる */
   data: TopIPRow[];
   loading: boolean;
+  /** IP がクリックされたときに呼ばれる（任意） */
+  onSelectIp?: (ip: string) => void;
 }
 
-export function TopIPsTable({ data, loading }: TopIPsTableProps) {
+export function TopIPsTable({ data, loading, onSelectIp }: TopIPsTableProps) {
   if (loading) {
     return (
       <div className="bg-hw-card border border-hw-border rounded-lg p-4">
@@ -37,16 +43,19 @@ export function TopIPsTable({ data, loading }: TopIPsTableProps) {
     );
   }
 
+  // 上位 MAX_TOP_IPS 件のみ表示する（spec 5.02）
+  const rows = data.slice(0, MAX_TOP_IPS);
+
   return (
     <div className="bg-hw-card border border-hw-border rounded-lg p-4">
       <h2 className="text-sm font-medium text-gray-300 mb-3">
         Top Source IPs
       </h2>
       <div className="space-y-2">
-        {data.length === 0 ? (
+        {rows.length === 0 ? (
           <p className="text-gray-500 text-sm">No data available</p>
         ) : (
-          data.map((ip, index) => (
+          rows.map((ip, index) => (
             <div
               key={ip.source_ip}
               className="flex items-center justify-between py-1.5 border-b border-hw-border last:border-0"
@@ -55,9 +64,11 @@ export function TopIPsTable({ data, loading }: TopIPsTableProps) {
                 <span className="text-xs text-gray-500 w-5">
                   {index + 1}.
                 </span>
-                <span className="text-sm font-mono text-gray-200">
-                  {ip.source_ip}
-                </span>
+                <IpLink
+                  ip={ip.source_ip}
+                  onSelect={onSelectIp}
+                  className="text-sm text-gray-200"
+                />
                 {/* 国表示: geo があれば「国名 (国コード)」、無ければ「不明」（Requirement 4.1, 4.3, 4.4） */}
                 <span className="text-xs text-gray-400 truncate">
                   {formatCountry(ip.geo)}

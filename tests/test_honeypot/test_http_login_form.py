@@ -27,6 +27,7 @@ import json
 from unittest.mock import MagicMock
 from urllib.parse import urlencode
 
+import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
@@ -246,8 +247,67 @@ def test_extract_credentials_empty_body_has_empty_fields() -> None:
     assert isinstance(result, CredentialSubmission)
     assert result.email == ""
     assert result.password == ""
-    # 空文字は UTF-8 デコード可能なため parsed=True（解析自体は成功）
-    assert result.parsed is True
+    # 解析する中身が無いため parsed=False（spec 7 tasks.md 4.5）
+    assert result.parsed is False
+
+
+# ------------------------------------------------------------------
+# Content-Type による解析の切り替え（D30）
+# ------------------------------------------------------------------
+# form（Content-Type なしを含む）は parse_qs、JSON は json.loads で email /
+# password を取り出す。それ以外の形式・解析できないボディは parsed=False。
+
+
+def test_extract_credentials_json_with_content_type() -> None:
+    """Content-Type が JSON なら JSON オブジェクトから email / password を取り出す."""
+    honeypot = _make_honeypot()
+    raw_body = json.dumps({"email": "a@example.com", "password": "secret"}).encode("utf-8")
+
+    result = honeypot._extract_credentials(raw_body, "application/json; charset=utf-8")
+
+    assert result == CredentialSubmission(email="a@example.com", password="secret", parsed=True)
+
+
+@pytest.mark.parametrize(
+    ("raw_body", "content_type"),
+    [
+        (b"{broken", "application/json"),  # 不正な JSON
+        (b'["a@example.com", "secret"]', "application/json"),  # オブジェクトでない
+        (b"email=a%40b.c&password=p", "text/plain"),  # 解析しない形式
+        (b"--x\r\nContent-Disposition: form-data", "multipart/form-data; boundary=x"),
+    ],
+)
+def test_extract_credentials_unsupported_or_invalid_is_not_parsed(
+    raw_body: bytes, content_type: str
+) -> None:
+    honeypot = _make_honeypot()
+
+    result = honeypot._extract_credentials(raw_body, content_type)
+
+    assert result == CredentialSubmission(email="", password="", parsed=False)
+
+
+def test_extract_credentials_json_non_string_values_are_empty() -> None:
+    """JSON の値が文字列でなければ空文字（数値やオブジェクトは採用しない）."""
+    honeypot = _make_honeypot()
+
+    result = honeypot._extract_credentials(
+        b'{"email": 123, "password": {"x": 1}}', "application/json"
+    )
+
+    assert result == CredentialSubmission(email="", password="", parsed=True)
+
+
+@pytest.mark.parametrize(
+    "content_type", [None, "", "application/x-www-form-urlencoded; charset=UTF-8"]
+)
+def test_extract_credentials_form_variants(content_type: str | None) -> None:
+    """Content-Type が無い・charset 付きでも form として解析する."""
+    honeypot = _make_honeypot()
+
+    result = honeypot._extract_credentials(b"email=a%40b.c&password=p", content_type)
+
+    assert result == CredentialSubmission(email="a@b.c", password="p", parsed=True)
 
 
 # ==================================================================

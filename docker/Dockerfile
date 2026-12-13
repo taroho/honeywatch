@@ -17,14 +17,16 @@ RUN apt-get update && \
 # --- 依存インストールステージ ---
 FROM base AS deps
 
-# uv インストール
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# uv インストール（ビルドの再現性のためバージョンを固定する。セキュリティ精査 M4）
+COPY --from=ghcr.io/astral-sh/uv:0.12.7 /uv /usr/local/bin/uv
 
 # 依存ファイルのみ先にコピー（キャッシュ最適化）
-COPY pyproject.toml uv.lock* ./
+COPY pyproject.toml uv.lock ./
 
 # 依存インストール（プロジェクト自体は含めない）
-RUN uv sync --no-dev --no-install-project
+# --locked: uv.lock が pyproject.toml と食い違っていればビルドを失敗させ、
+# ロックファイルどおりのバージョンだけを入れる（セキュリティ精査 M4）
+RUN uv sync --locked --no-dev --no-install-project
 
 # --- 実行ステージ ---
 FROM base AS runtime
@@ -41,6 +43,9 @@ COPY alembic.ini ./
 # PATH に仮想環境を追加
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONPATH="/app/src"
+# コンテナのルートファイルシステムは読み取り専用で動かすため（compose の read_only）、
+# .pyc を書き込まない
+ENV PYTHONDONTWRITEBYTECODE=1
 
 # データディレクトリ作成
 RUN mkdir -p /app/data/ssh_host_keys && \

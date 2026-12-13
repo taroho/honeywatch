@@ -39,11 +39,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await close_db()
 
 
+# API ドキュメント（/docs・/redoc・/openapi.json）は認証なしで見えるため、
+# 開発環境（ENVIRONMENT=development）でのみ有効にする（セキュリティ精査 L1）。
+_docs_enabled = get_settings().environment == "development"
+
 app = FastAPI(
     title="HoneyWatch API",
     description="Honeypot-Based Attack Monitoring & Analysis Platform",
     version="0.1.0",
     lifespan=lifespan,
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
 )
 
 # CORS 設定（Dashboard からのアクセスを許可）

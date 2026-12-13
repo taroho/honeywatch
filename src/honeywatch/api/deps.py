@@ -13,7 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeywatch.analysis.geoip import GeoIPResolver
 from honeywatch.core.config import get_settings
+from honeywatch.core.logging import get_logger
 from honeywatch.db.session import get_session
+
+logger = get_logger(__name__)
 
 # Basic Auth スキーマ
 security = HTTPBasic()
@@ -30,11 +33,16 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 def verify_credentials(
+    request: Request,
     credentials: Annotated[HTTPBasicCredentials, Depends(security)],
 ) -> str:
     """Basic Auth 認証を検証する.
 
+    認証失敗時は送信元 IP・リクエストパス・試行されたユーザー名をログに記録する
+    （パスワードは記録しない）。
+
     Args:
+        request: FastAPI リクエスト（送信元 IP とパスの記録に使用）
         credentials: 受信した Basic Auth 認証情報
 
     Returns:
@@ -56,6 +64,12 @@ def verify_credentials(
     )
 
     if not (is_user_correct and is_password_correct):
+        logger.warning(
+            "api.auth_failed",
+            client_ip=request.client.host if request.client else None,
+            path=request.url.path,
+            username=credentials.username[:100],
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",

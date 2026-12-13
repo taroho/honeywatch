@@ -1,7 +1,15 @@
 name: honeywatch
 
 # HoneyWatch Docker Compose 構成
-# ネットワーク分離: honeypot_net（外部公開用）/ internal_net（内部通信用）
+# ネットワーク分離（セキュリティ精査 H2）:
+#   honeypot_net（外部公開用）: honeypot
+#   redis_net（イベント投入用）: redis, honeypot
+#   internal_net（管理系）    : postgres, redis, worker, api, frontend
+# Honeypot がつながるのは redis_net だけで、そこには Redis しかいない。
+# そのため Honeypot から PostgreSQL / API / Worker へのネットワーク経路は無い。
+#
+# メモリ上限（mem_limit、セキュリティ精査 H3）は t3.micro（1 GB）を想定した値。
+# 上限は「使ってよい最大値」で、合計がメモリ量を超えていても常にその分を確保するわけではない。
 
 # ログローテーション共通設定（YAML アンカー）
 # 各コンテナのログは最大 10MB × 3世代 = 30MB に制限し、
@@ -11,6 +19,21 @@ x-logging: &default-logging
   options:
     max-size: "10m"
     max-file: "3"
+
+# Python コンテナ（honeypot / worker / api）共通のハードニング（セキュリティ精査 M2）
+# - read_only: ルートファイルシステムを読み取り専用にする（書き込みはボリュームと /tmp のみ）
+# - cap_drop: Linux capability をすべて外す（1024 以上のポートしか使わないので不要）
+# - no-new-privileges: setuid などで権限が上がるのを防ぐ
+# - pids_limit: プロセス数の上限（fork 爆弾対策）
+x-hardening: &python-hardening
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 128
 
 services:
   # === インフラ ===
@@ -30,6 +53,9 @@ services:
       - postgres_data:/var/lib/postgresql/data
     networks:
       - internal_net
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-honeywatch}"]
       interval: 5s
@@ -41,14 +67,30 @@ services:
   redis:
     image: redis:7-alpine
     container_name: honeywatch-redis
+    # - maxmemory / noeviction: メモリ上限に達したら書き込みを拒否する（データは勝手に消さない）。
+    #   Honeypot は拒否されたイベントをメモリバッファに退避し、Worker が処理済みのエントリを
+    #   削除して空きができたら投入し直す（セキュリティ精査 H1）。
+    # - requirepass: REDIS_PASSWORD が設定されていればパスワード認証を有効にする（空なら認証なし）。
+    command:
+      - sh
+      - -c
+      - exec redis-server --maxmemory 128mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     networks:
       - internal_net
+      - redis_net
+    mem_limit: 192m
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        - CMD-SHELL
+        - '[ -z "$$REDIS_PASSWORD" ] || export REDISCLI_AUTH="$$REDIS_PASSWORD"; redis-cli ping | grep -q PONG'
       interval: 5s
       timeout: 5s
       retries: 5
@@ -58,6 +100,7 @@ services:
   # === バックエンド ===
 
   worker:
+    <<: *python-hardening
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -75,10 +118,12 @@ services:
         condition: service_healthy
     networks:
       - internal_net
+    mem_limit: 192m
     restart: unless-stopped
     logging: *default-logging
 
   api:
+    <<: *python-hardening
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -104,21 +149,43 @@ services:
         condition: service_healthy
     networks:
       - internal_net
+    mem_limit: 256m
     restart: unless-stopped
     logging: *default-logging
 
   # === Honeypot ===
 
   honeypot:
+    <<: *python-hardening
     build:
       context: ..
       dockerfile: docker/Dockerfile
     container_name: honeywatch-honeypot
     command: python -m honeywatch.honeypot
-    env_file:
-      - ../.env
+    # env_file は使わない（セキュリティ精査 H2）。.env には DB_PASSWORD や API_AUTH_PASSWORD も
+    # 入っているため、Honeypot には必要な変数だけを渡す。値は compose の変数展開で
+    # docker/.env（ルートの .env へのシンボリックリンク）から読む。
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: ${REDIS_DB:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      HONEYPOT_SSH_HOST: 0.0.0.0
+      HONEYPOT_SSH_PORT: "2222"
+      HONEYPOT_SSH_PUBLIC_PORT: ${HONEYPOT_SSH_PUBLIC_PORT:-22}
+      HONEYPOT_SSH_MAX_AUTH_ATTEMPTS: ${HONEYPOT_SSH_MAX_AUTH_ATTEMPTS:-10}
+      HONEYPOT_SSH_TIMEOUT: ${HONEYPOT_SSH_TIMEOUT:-30}
+      HONEYPOT_SSH_HOST_KEY_DIR: data/ssh_host_keys
+      HONEYPOT_SSH_SERVER_VERSION: ${HONEYPOT_SSH_SERVER_VERSION:-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10}
+      HONEYPOT_HTTP_HOST: 0.0.0.0
+      HONEYPOT_HTTP_PORT: "8080"
+      HONEYPOT_HTTP_PUBLIC_PORT: ${HONEYPOT_HTTP_PUBLIC_PORT:-8080}
+      # 80 番用の 2 つ目の待ち受けポート。80 宛てを 8080 宛てと区別して記録する（修正 spec 2.03）
+      HONEYPOT_HTTP_ALT_PORT: "8081"
+      HONEYPOT_HTTP_ALT_PUBLIC_PORT: ${HONEYPOT_HTTP_ALT_PUBLIC_PORT:-80}
+      CREDENTIAL_MAX_CREDENTIAL_LENGTH: ${CREDENTIAL_MAX_CREDENTIAL_LENGTH:-256}
     ports:
       # SSH Honeypot — 外部公開（22番）
       # 管理 SSH は 2200番に移動したため、22番を Honeypot が使う。
@@ -126,9 +193,10 @@ services:
       - "0.0.0.0:22:2222"
       # HTTP Honeypot — 外部公開
       # 80番で待つことで無差別 Web スキャン（WordPress ログイン総当たり・
-      # PHP 脆弱性探索・.env 探索等）を広く観測する。従来の 8080 も併せて公開し、
-      # コンテナ内は 8080 リッスンのまま（ホスト 80/8080 → コンテナ 8080）。
-      - "0.0.0.0:80:8080"
+      # PHP 脆弱性探索・.env 探索等）を広く観測する。従来の 8080 も併せて公開する。
+      # 80 宛てと 8080 宛てを区別して記録するため、コンテナ内では別々のポートで待ち受ける
+      # （ホスト 80 → コンテナ 8081、ホスト 8080 → コンテナ 8080。修正 spec 2.03）。
+      - "0.0.0.0:80:8081"
       - "0.0.0.0:8080:8080"
     volumes:
       - ssh_host_keys:/app/data/ssh_host_keys
@@ -137,7 +205,8 @@ services:
         condition: service_healthy
     networks:
       - honeypot_net
-      - internal_net
+      - redis_net
+    mem_limit: 256m
     restart: unless-stopped
     logging: *default-logging
 
@@ -152,6 +221,9 @@ services:
       - "127.0.0.1:3000:3000"
     networks:
       - internal_net
+    mem_limit: 64m
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     logging: *default-logging
 
@@ -159,10 +231,14 @@ networks:
   # Honeypot 用ネットワーク（外部からのトラフィックを受ける）
   honeypot_net:
     driver: bridge
-  # 内部通信用ネットワーク（DB, Redis, API, Worker 間）
+  # 管理系ネットワーク（DB, Redis, API, Worker, Frontend 間）。Honeypot はつながない。
   # internal: true は設定しない — API / Frontend はホストからアクセスする必要があるため
-  # DB / Redis はポート公開を 127.0.0.1 に限定することでセキュリティを確保
+  # DB はポート公開を 127.0.0.1 に限定することでセキュリティを確保
   internal_net:
+    driver: bridge
+  # イベント投入用ネットワーク（Redis と Honeypot だけ）
+  # Redis のポートをホストの 127.0.0.1 に公開するため internal: true にはしない
+  redis_net:
     driver: bridge
 
 volumes:

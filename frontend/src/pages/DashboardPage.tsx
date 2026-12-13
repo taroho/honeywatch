@@ -25,40 +25,26 @@ import type { View } from "../types";
 // 統一期間セレクタの選択肢（Requirement 1.2）
 const UNIFIED_PERIOD_OPTIONS = ["1h", "6h", "24h", "7d", "1y", "all"] as const;
 
-/**
- * period を Country_Summary 用の (start, end) ISO8601 範囲に変換する.
- *
- * バックエンドの resolve_period_range と同一の期間定義に揃える。
- * - "all": {}（start/end 未指定＝下限なしの全期間）
- * - それ以外: end = 現在時刻、start = 現在時刻 - 当該期間
- */
-function periodToRange(period: string): { start?: string; end?: string } {
-  if (period === "all") return {}; // 下限なし＝全期間（start/end 未指定）
-  const now = new Date();
-  const end = now.toISOString();
-  const ms: Record<string, number> = {
-    "1h": 3600e3,
-    "6h": 6 * 3600e3,
-    "24h": 24 * 3600e3,
-    "7d": 7 * 24 * 3600e3,
-    "1y": 365 * 24 * 3600e3,
-  };
-  return { start: new Date(now.getTime() - ms[period]).toISOString(), end };
-}
-
 interface DashboardPageProps {
   onLogout: () => void;
   /** ビュー切替時に呼ばれるコールバック */
   onNavigate: (view: View) => void;
   /** 現在表示中のビュー（ヘッダーのアクティブ表示に利用） */
   currentView: View;
+  /** IP がクリックされたときに呼ばれる（IP 詳細ページへ遷移） */
+  onSelectIp?: (ip: string) => void;
 }
 
 /**
  * Dashboard ページ
  * 全コンポーネントを組み合わせてレイアウトする
  */
-export function DashboardPage({ onLogout, onNavigate, currentView }: DashboardPageProps) {
+export function DashboardPage({
+  onLogout,
+  onNavigate,
+  currentView,
+  onSelectIp,
+}: DashboardPageProps) {
   // Dashboard 全体の統一集計期間（初期 24h、Requirement 1.3）
   const [period, setPeriod] = useState<string>("24h");
 
@@ -81,12 +67,10 @@ export function DashboardPage({ onLogout, onNavigate, currentView }: DashboardPa
     useSeveritySummary(period);
   const { data: riskRanking, loading: riskLoading } = useRiskRanking(10, period);
 
-  // Phase 3: 国別攻撃件数ランキング（period → start/end 変換で連動、Requirement 8.1〜8.3）
-  const { start, end } = periodToRange(period);
-  const { data: countrySummary, loading: countryLoading } = useCountrySummary(
-    start,
-    end
-  );
+  // Phase 3: 国別攻撃件数ランキング（period → start/end 変換で連動、Requirement 8.1〜8.3）。
+  // 範囲の変換は hook 内で取得のたびに行う（描画ごとに変換すると再取得が止まらない）。
+  const { data: countrySummary, loading: countryLoading } =
+    useCountrySummary(period);
 
   // Excluded_Items: Recent Events は period 非連動のまま据え置き（Requirement 2.3）
   const { data: events, loading: eventsLoading } = useRecentEvents(10);
@@ -164,7 +148,7 @@ export function DashboardPage({ onLogout, onNavigate, currentView }: DashboardPa
 
         {/* Top IPs + Protocol Chart (2カラム) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
-          <TopIPsTable data={topIPs} loading={topIPsLoading} />
+          <TopIPsTable data={topIPs} loading={topIPsLoading} onSelectIp={onSelectIp} />
           <ProtocolChart
             sshCount={summary?.ssh_attempts_today ?? 0}
             httpCount={summary?.http_attacks_today ?? 0}
@@ -194,12 +178,20 @@ export function DashboardPage({ onLogout, onNavigate, currentView }: DashboardPa
 
         {/* Risk ランキング + 国別ランキング (2カラム) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
-          <RiskRankingTable data={riskRanking} loading={riskLoading} />
+          <RiskRankingTable
+            data={riskRanking}
+            loading={riskLoading}
+            onSelectIp={onSelectIp}
+          />
           <CountryRankingTable data={countrySummary} loading={countryLoading} />
         </div>
 
         {/* 最新イベントテーブル (全幅) */}
-        <RecentEventsTable data={events} loading={eventsLoading} />
+        <RecentEventsTable
+          data={events}
+          loading={eventsLoading}
+          onSelectIp={onSelectIp}
+        />
       </div>
     </div>
   );

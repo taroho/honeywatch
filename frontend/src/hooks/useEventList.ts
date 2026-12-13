@@ -29,8 +29,8 @@ export interface UseEventListResult {
  *
  * - 取得中は loading=true、成功で error=null、失敗で error にメッセージを格納する
  *   （画面はクラッシュさせない: Property 6）
- * - 401 は既存の AuthError を再スローし、呼び出し側の認証処理（ログイン画面へ戻す）に委譲する
- *   （Requirement 6.2）
+ * - 401 は fetchWithAuth が AUTH_EXPIRED_EVENT を通知し、App がログイン画面へ戻す
+ *   （Requirement 6.2）。ここではエラー表示をせずに無視する
  *
  * @param perPage 1 ページあたりの取得件数（既定 50）
  */
@@ -60,10 +60,11 @@ export function useEventList(perPage: number = 50): UseEventListResult {
           setError(null);
         }
       } catch (e) {
-        // 401（認証失敗）は認証処理に委譲するため再スローする。
-        // ここで catch せず呼び出し側（ログイン画面への遷移）に伝える。
+        // 401（認証失敗）は App がログイン画面へ戻すので、ここでは何もしない。
+        // （以前は再スローしていたが、useEffect 内の非同期関数からの再スローは
+        // 誰にも受け取られず、画面が一覧のまま残っていた）
         if (e instanceof AuthError) {
-          throw e;
+          return;
         }
         // それ以外の障害は error state に格納し、画面をクラッシュさせない（Property 6）
         if (mounted) {

@@ -125,9 +125,7 @@ def test_property_private_ip_unresolved_without_db(
     """
     # 前提: 実際にプライベート/予約系であること
     parsed = ipaddress.ip_address(ip)
-    assert (
-        parsed.is_private or parsed.is_loopback or parsed.is_link_local or parsed.is_reserved
-    )
+    assert parsed.is_private or parsed.is_loopback or parsed.is_link_local or parsed.is_reserved
 
     location = loaded_resolver.resolve(ip)
 
@@ -139,9 +137,7 @@ def test_property_private_ip_unresolved_without_db(
 # Feature: 4-feat-geoip-ip-location, Property 4: 不正な IP 文字列は未解決になる
 @given(text=st.text().filter(lambda s: not _is_parsable_ip(s)))
 @settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
-def test_property_invalid_ip_string_unresolved(
-    loaded_resolver: GeoIPResolver, text: str
-) -> None:
+def test_property_invalid_ip_string_unresolved(loaded_resolver: GeoIPResolver, text: str) -> None:
     """IPv4/IPv6 として解析不能な任意文字列（空文字含む）は未解決になる.
 
     Validates: Requirements 2.4
@@ -418,18 +414,14 @@ def test_property_aggregate_preserves_count_and_unknown(
     assert actual == expected
 
     # 未解決 IP（mapping が None）由来の件数は UNKNOWN 区分に入ること
-    unknown_expected = sum(
-        count for ip, count in ip_counts if mapping.get(ip) is None
-    )
+    unknown_expected = sum(count for ip, count in ip_counts if mapping.get(ip) is None)
     if unknown_expected > 0:
         assert actual.get(UNKNOWN_COUNTRY) == unknown_expected
 
 
 # 多数の国コードを含む入力を生成する戦略（Property 7 用）。
 # 国コードは2文字の大文字英字。IP は国コードをそのままキーにできるよう擬似 IP を割り当てる。
-_many_country_codes = st.text(
-    alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ", min_size=2, max_size=2
-)
+_many_country_codes = st.text(alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ", min_size=2, max_size=2)
 
 
 @st.composite
@@ -437,9 +429,7 @@ def _many_country_ip_counts(
     draw: st.DrawFn,
 ) -> tuple[list[tuple[str, int]], dict[str, str | None]]:
     """多数の国コードを含む (IP, 件数) 一覧と IP→国コードマップを生成する."""
-    countries: list[str] = draw(
-        st.lists(_many_country_codes, min_size=1, max_size=60, unique=True)
-    )
+    countries: list[str] = draw(st.lists(_many_country_codes, min_size=1, max_size=60, unique=True))
     ip_counts: list[tuple[str, int]] = []
     mapping: dict[str, str | None] = {}
     for i, country in enumerate(countries):

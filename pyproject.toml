@@ -8,7 +8,7 @@ license = { text = "MIT" }
 authors = [{ name = "ryutaro yamashita" }]
 
 dependencies = [
-    "fastapi==0.115.0",
+    "fastapi==0.168.0",
     "uvicorn[standard]==0.30.6",
     "sqlalchemy[asyncio]==2.0.35",
     "alembic==1.13.3",
@@ -17,7 +17,7 @@ dependencies = [
     "pydantic-settings==2.5.2",
     "redis[hiredis]==5.1.1",
     "asyncssh==2.17.0",
-    "aiohttp==3.10.8",
+    "aiohttp==3.14.5",
     "structlog==24.4.0",
     "httpx==0.27.2",
     "pyyaml==6.0.2",
@@ -35,6 +35,7 @@ dev = [
     "mypy==1.11.2",
     "types-PyYAML==6.0.12.20240917",
     "hypothesis==6.112.1",
+    "testcontainers[postgres,redis]==4.13.3",
 ]
 
 [build-system]
@@ -98,3 +99,8 @@ disable_error_code = ["no-untyped-call"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: testcontainers で実 PostgreSQL / Redis を起動する結合テスト（Docker が無ければ skip）",
+    "e2e: Docker Compose で全サービスを起動する E2E テスト（既定では実行しない。-m e2e で実行）",
+]
+addopts = "-m 'not e2e'"

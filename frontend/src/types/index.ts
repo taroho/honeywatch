@@ -8,7 +8,8 @@ export interface DashboardSummary {
   unique_ips_today: number;
   ssh_attempts_today: number;
   http_attacks_today: number;
-  period_start: string;
+  /** 集計開始日時。period=all（下限なし）のときは null */
+  period_start: string | null;
   period_end: string;
 }
 
@@ -122,7 +123,18 @@ export interface EventListFilters {
   since?: string;
   /** 期間の終了日時（ISO8601 文字列） */
   until?: string;
+  /** イベントタイプ。未指定なら全タイプ対象（spec 8） */
+  event_type?: EventType;
+  /** リクエストデータ（raw_data の値）の部分一致検索。大文字・小文字は区別しない（spec 8） */
+  q?: string;
 }
+
+/** イベントタイプ（spec 8） */
+export type EventType =
+  | "ssh_connection"
+  | "ssh_login_attempt"
+  | "http_request"
+  | "http_login_attempt";
 
 // === Phase 3: GeoIP（地理情報）系の型 ===
 
@@ -188,4 +200,19 @@ export interface CountrySummaryResponse {
  * App が出し分けるビューの種別。
  * ルーティングライブラリを使わず、App.tsx の state でこの値を切り替える。
  */
-export type View = "dashboard" | "events";
+export type View = "dashboard" | "events" | "ip";
+
+// === IP 詳細（spec 2 Task 10） ===
+
+/** IP 詳細プロファイル（GET /analysis/ips/{source_ip}） */
+export interface IpProfile {
+  source_ip: string;
+  /** 初回観測日時（ISO8601 文字列） */
+  first_seen: string | null;
+  /** 最終観測日時（ISO8601 文字列） */
+  last_seen: string | null;
+  total_events: number;
+  attack_types: string[];
+  risk_score: number;
+  risk_level: "HIGH" | "MEDIUM" | "LOW";
+}

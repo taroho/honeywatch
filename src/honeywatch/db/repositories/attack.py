@@ -4,11 +4,13 @@ AttackEventModel に対する CRUD 操作を提供する。
 API 層やワーカーから利用される。
 """
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, Text, cast, func, literal, literal_column, select
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeywatch.db.models import AttackEventModel
@@ -17,6 +19,104 @@ from honeywatch.db.models import AttackEventModel
 # interval_minutes がこの値以上のとき暦月バケットで集計する。30 日相当（30*24*60）。
 # 通常の interval（5m/15m/1h → 5/15/60）では到達せず、1y/all のルートのみが渡す。
 _MONTH_SENTINEL = 43200
+
+# 月単位バケットの区切りに使うタイムゾーン（修正 spec 5.03 / T3）。
+# Dashboard の利用者は日本時間で見るため、月の境界を日本時間の 1 日 00:00 にする
+# （UTC で区切ると、毎月 1 日 00:00〜08:59 JST の攻撃が前月に数えられてしまう）。
+TIMELINE_MONTH_TZ = "Asia/Tokyo"
+
+# タイムラインの区間を 0 件で埋めるときの区間数の上限（修正 spec 5.03 / T2）。
+# 通常の組み合わせ（7d × 1h = 169、1h × 5m = 13 など）では到達しない。超える場合は
+# 埋めずに、集計結果（攻撃があった区間）だけを返す。
+MAX_TIMELINE_BUCKETS = 10_000
+
+
+def _bucket_start(ts: datetime, interval_minutes: int) -> datetime:
+    """ts を含む区間の開始時刻を返す（SQL 側のバケットと同じ規則、UTC で返す）.
+
+    Args:
+        ts: タイムゾーン付きの時刻
+        interval_minutes: 集計間隔（分）。_MONTH_SENTINEL 以上なら月単位。
+
+    Returns:
+        区間の開始時刻（UTC）
+    """
+    if interval_minutes >= _MONTH_SENTINEL:
+        local = ts.astimezone(ZoneInfo(TIMELINE_MONTH_TZ))
+        start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return start.astimezone(UTC)
+    utc = ts.astimezone(UTC)
+    if interval_minutes < 60:
+        # date_bin の起点（2000-01-01 00:00 UTC）は分の倍数に揃っているので、分で切り捨てればよい
+        minute = utc.minute - utc.minute % interval_minutes
+        return utc.replace(minute=minute, second=0, microsecond=0)
+    return utc.replace(minute=0, second=0, microsecond=0)
+
+
+def _next_bucket(start: datetime, interval_minutes: int) -> datetime:
+    """区間の開始時刻 start の次の区間の開始時刻を返す（UTC）."""
+    if interval_minutes >= _MONTH_SENTINEL:
+        local = start.astimezone(ZoneInfo(TIMELINE_MONTH_TZ))
+        if local.month == 12:
+            nxt = local.replace(year=local.year + 1, month=1)
+        else:
+            nxt = local.replace(month=local.month + 1)
+        return nxt.astimezone(UTC)
+    step = interval_minutes if interval_minutes < 60 else 60
+    return start + timedelta(minutes=step)
+
+
+def fill_timeline_gaps(
+    rows: list[dict[str, object]],
+    since: datetime | None,
+    until: datetime,
+    interval_minutes: int,
+) -> list[dict[str, object]]:
+    """攻撃が無かった区間を 0 件として補い、範囲内の全区間を時刻順に返す（修正 spec 5.03 / T2）.
+
+    範囲は since を含む区間から until を含む区間まで。since が None（all）のときは、
+    集計結果の最も古い区間から始める（集計結果が空なら空リストを返す）。
+    区間数が MAX_TIMELINE_BUCKETS を超える場合は埋めずに rows をそのまま返す。
+
+    Args:
+        rows: get_timeline の集計結果（timestamp / total / ssh / http）
+        since: 集計開始日時。None は下限なし。
+        until: 集計終了日時
+        interval_minutes: 集計間隔（分）。_MONTH_SENTINEL 以上なら月単位。
+
+    Returns:
+        区間ごとの集計結果（攻撃が無い区間は total / ssh / http が 0）
+    """
+    by_bucket: dict[datetime, dict[str, object]] = {}
+    for row in rows:
+        ts = row["timestamp"]
+        assert isinstance(ts, datetime)  # noqa: S101
+        by_bucket[ts.astimezone(UTC)] = row
+
+    if since is not None:
+        start = _bucket_start(since, interval_minutes)
+    elif by_bucket:
+        start = min(by_bucket)
+    else:
+        return []
+    end = _bucket_start(until, interval_minutes)
+
+    filled: list[dict[str, object]] = []
+    current = start
+    while current <= end:
+        if len(filled) >= MAX_TIMELINE_BUCKETS:
+            return rows
+        found = by_bucket.get(current)
+        filled.append(
+            {
+                "timestamp": current,
+                "total": found["total"] if found else 0,
+                "ssh": found["ssh"] if found else 0,
+                "http": found["http"] if found else 0,
+            }
+        )
+        current = _next_bucket(current, interval_minutes)
+    return filled
 
 
 class IPAggregate(TypedDict):
@@ -28,6 +128,25 @@ class IPAggregate(TypedDict):
     total_events: int
     attack_types: list[str]
     severities: list[str]
+
+
+# raw_data から検索対象の値（入れ子を含むすべての文字列と数値）を取り出す SQL/JSON パス（spec 8）
+RAW_DATA_VALUES_PATH = 'strict $.** ? (@.type() == "string" || @.type() == "number")'
+
+# LIKE / ILIKE のエスケープ文字。検索文字列の `%` `_` `\` を文字どおりに扱うために使う（spec 8）
+LIKE_ESCAPE = "\\"
+
+
+def escape_like(text: str) -> str:
+    """LIKE / ILIKE のパターンで特別な意味を持つ文字（`\\` `%` `_`）をエスケープする.
+
+    Args:
+        text: 検索文字列
+
+    Returns:
+        エスケープ済みの文字列（``LIKE_ESCAPE`` をエスケープ文字として使う）
+    """
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class AttackEventRepository:
@@ -89,6 +208,8 @@ class AttackEventRepository:
         source_ip: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
+        event_type: str | None = None,
+        q: str | None = None,
         page: int = 1,
         per_page: int = 50,
     ) -> tuple[list[AttackEventModel], int]:
@@ -99,28 +220,39 @@ class AttackEventRepository:
             source_ip: 送信元 IP フィルタ
             since: 開始日時フィルタ
             until: 終了日時フィルタ
+            event_type: イベントタイプフィルタ（ssh_login_attempt など。spec 8）
+            q: リクエストデータ（raw_data）の検索文字列。raw_data の値（入れ子を含む文字列と数値。
+                キー名は対象外）に対する、大文字・小文字を区別しない部分一致（spec 8）。
+                `%` と `_` は文字どおりに扱う。
             page: ページ番号（1始まり）
             per_page: 1ページあたりの件数
 
         Returns:
             (イベントリスト, 総件数) のタプル
         """
-        query = select(AttackEventModel)
-        count_query = select(func.count(AttackEventModel.id))
-
-        # フィルタ適用
+        conditions: list[ColumnElement[bool]] = []
         if protocol is not None:
-            query = query.where(AttackEventModel.protocol == protocol)
-            count_query = count_query.where(AttackEventModel.protocol == protocol)
+            conditions.append(AttackEventModel.protocol == protocol)
         if source_ip is not None:
-            query = query.where(AttackEventModel.source_ip == source_ip)
-            count_query = count_query.where(AttackEventModel.source_ip == source_ip)
+            conditions.append(AttackEventModel.source_ip == source_ip)
         if since is not None:
-            query = query.where(AttackEventModel.timestamp >= since)
-            count_query = count_query.where(AttackEventModel.timestamp >= since)
+            conditions.append(AttackEventModel.timestamp >= since)
         if until is not None:
-            query = query.where(AttackEventModel.timestamp <= until)
-            count_query = count_query.where(AttackEventModel.timestamp <= until)
+            conditions.append(AttackEventModel.timestamp <= until)
+        if event_type is not None:
+            conditions.append(AttackEventModel.event_type == event_type)
+        if q:
+            # キー名（"path" や "body_preview"）に当たらないよう、raw_data の値（文字列と数値。
+            # headers などの入れ子も含む）だけを取り出した配列のテキストを検索する
+            # raw_data 列は JSON 型なので、JSONB に変換してから SQL/JSON パスを当てる
+            values = func.jsonb_path_query_array(
+                cast(AttackEventModel.raw_data, JSONB),
+                cast(literal(RAW_DATA_VALUES_PATH), JSONPATH),
+            )
+            conditions.append(cast(values, Text).ilike(f"%{escape_like(q)}%", escape=LIKE_ESCAPE))
+
+        query = select(AttackEventModel).where(*conditions)
+        count_query = select(func.count(AttackEventModel.id)).where(*conditions)
 
         # 総件数取得
         total_result = await self._session.execute(count_query)
@@ -254,17 +386,26 @@ class AttackEventRepository:
             interval_minutes: 集計間隔（分）
 
         Returns:
-            時間帯ごとの集計結果リスト
+            時間帯ごとの集計結果リスト。攻撃が無かった区間も total / ssh / http を 0 として
+            含める（修正 spec 5.03 / T2。fill_timeline_gaps を参照）。
         """
         # PostgreSQL の date_trunc + interval でバケット集計
         # interval_minutes に応じて適切な trunc 単位を選択する。
         # 番兵値（>= _MONTH_SENTINEL）のときは暦月単位（1y/all 用）を最上位で判定する。
         if interval_minutes >= _MONTH_SENTINEL:
-            trunc_expr = func.date_trunc("month", AttackEventModel.timestamp)
-        elif interval_minutes <= 5:
-            trunc_expr = func.date_trunc("minute", AttackEventModel.timestamp)
-        elif interval_minutes <= 15:
-            trunc_expr = func.date_trunc("quarter_hour", AttackEventModel.timestamp)
+            # 月の境界は日本時間（TIMELINE_MONTH_TZ）で区切る（修正 spec 5.03 / T3）。
+            # date_trunc の第 3 引数（PG12+）で、指定タイムゾーンの月初を timestamptz で返す。
+            trunc_expr = func.date_trunc("month", AttackEventModel.timestamp, TIMELINE_MONTH_TZ)
+        elif interval_minutes < 60:
+            # 1 時間未満（5m / 15m）は date_bin（PG14+）で interval_minutes 分の境界に
+            # 丸める（5 分なら 00/05/10…、15 分なら 00/15/30/45）。date_trunc には
+            # 5 分・15 分の単位が無い。値は int に限定しているので SQL に直接埋め込んでよい。
+            minutes = int(interval_minutes)
+            trunc_expr = func.date_bin(
+                literal_column(f"INTERVAL '{minutes} minutes'"),
+                AttackEventModel.timestamp,
+                literal_column("TIMESTAMPTZ '2000-01-01 00:00:00+00'"),
+            )
         else:
             trunc_expr = func.date_trunc("hour", AttackEventModel.timestamp)
 
@@ -290,7 +431,7 @@ class AttackEventRepository:
         )
 
         rows = result.all()
-        return [
+        aggregated: list[dict[str, object]] = [
             {
                 "timestamp": row.bucket,
                 "total": row.total,
@@ -299,6 +440,7 @@ class AttackEventRepository:
             }
             for row in rows
         ]
+        return fill_timeline_gaps(aggregated, since, until, interval_minutes)
 
     async def get_ip_counts(
         self,
@@ -378,9 +520,7 @@ class AttackEventRepository:
             .order_by(func.count(AttackEventModel.id).desc())
         )
         rows = result.all()
-        return [
-            {"attack_type": row.attack_type, "count": row.cnt} for row in rows
-        ]
+        return [{"attack_type": row.attack_type, "count": row.cnt} for row in rows]
 
     async def count_by_severity(
         self,

@@ -6,9 +6,28 @@ Honeypot が生成するイベントの共通フォーマットと、
 
 import uuid
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+
+class EventType(StrEnum):
+    """イベントタイプ（spec 8）.
+
+    イベントタイプの一覧はここだけで定義する。Honeypot（イベントを作る側）、分類、
+    API（イベント一覧の絞り込みで受け付ける値）がこれを参照する。StrEnum なので
+    ``AttackEvent.event_type``（str）にそのまま渡せ、記録される値は文字列のまま変わらない。
+
+    新しいタイプを足すときは、ここに追加したうえで、フロントのイベント一覧の選択肢
+    （``frontend/src/components/EventFilters.tsx`` の ``EVENT_TYPE_OPTIONS``）と型
+    （``frontend/src/types/index.ts`` の ``EventType``）にも日本語ラベル付きで追加する。
+    """
+
+    SSH_CONNECTION = "ssh_connection"
+    SSH_LOGIN_ATTEMPT = "ssh_login_attempt"
+    HTTP_REQUEST = "http_request"
+    HTTP_LOGIN_ATTEMPT = "http_login_attempt"
 
 
 class SSHEventData(BaseModel):
@@ -29,14 +48,18 @@ class HTTPEventData(BaseModel):
     """HTTP Honeypot 固有のイベントデータ.
 
     HTTP リクエスト受信時に記録する情報。
-    リクエストボディは先頭 1024 バイトのみ保持する。
+    リクエストボディは先頭 BODY_PREVIEW_LIMIT（8192）バイトのみ保持する（修正 spec 7.02）。
     """
 
     method: str = Field(description="HTTP メソッド（GET, POST 等）")
-    path: str = Field(description="リクエストパス")
+    path: str = Field(description="リクエストパス（クエリ文字列を含まない）")
+    query: str | None = Field(
+        default=None,
+        description="クエリ文字列（`?` より後ろ。URL エンコード済みのまま。無ければ None）",
+    )
     headers: dict[str, str] = Field(default_factory=dict, description="リクエストヘッダー")
     user_agent: str = Field(default="", description="User-Agent ヘッダー値")
-    body_preview: str | None = Field(default=None, description="リクエストボディ先頭 1024 バイト")
+    body_preview: str | None = Field(default=None, description="リクエストボディ先頭 8192 バイト")
     status_code: int = Field(default=200, description="返却したレスポンスのステータスコード")
     # --- ログインフォーム認証情報（http_login_attempt 用）---
     # http_login_attempt 以外（既存の http_request / ssh_* イベント）では None となり、
