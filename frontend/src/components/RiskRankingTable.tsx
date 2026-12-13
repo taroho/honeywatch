@@ -1,4 +1,5 @@
 import type { RiskRankingEntry } from "../types";
+import { IpLink } from "./IpLink";
 
 /**
  * Risk Score ランキングテーブル
@@ -7,6 +8,8 @@ import type { RiskRankingEntry } from "../types";
 interface RiskRankingTableProps {
   data: RiskRankingEntry[];
   loading: boolean;
+  /** IP がクリックされたときに呼ばれる（任意） */
+  onSelectIp?: (ip: string) => void;
 }
 
 // Risk レベルごとの色クラス
@@ -16,7 +19,7 @@ const RISK_LEVEL_STYLE: Record<string, string> = {
   LOW: "bg-emerald-900/30 text-hw-http",
 };
 
-export function RiskRankingTable({ data, loading }: RiskRankingTableProps) {
+export function RiskRankingTable({ data, loading, onSelectIp }: RiskRankingTableProps) {
   if (loading) {
     return (
       <div className="bg-hw-card border border-hw-border rounded-lg p-4">
@@ -55,8 +58,8 @@ export function RiskRankingTable({ data, loading }: RiskRankingTableProps) {
                   className="border-b border-hw-border last:border-0 hover:bg-slate-800/50"
                 >
                   <td className="py-2 pr-4 text-gray-500">{index + 1}</td>
-                  <td className="py-2 pr-4 font-mono text-gray-200">
-                    {entry.source_ip}
+                  <td className="py-2 pr-4 text-gray-200">
+                    <IpLink ip={entry.source_ip} onSelect={onSelectIp} />
                   </td>
                   <td className="py-2 pr-4 font-bold text-gray-100">
                     {entry.risk_score}

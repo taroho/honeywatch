@@ -103,9 +103,7 @@ async def _drain_pending_tasks() -> None:
     # 現在のループにスケジュール済みのタスクへ制御を渡す
     await asyncio.sleep(0)
     # 念のためもう一巡し、生成された発行タスク（emit_event）の完了を待つ
-    pending = [
-        t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
-    ]
+    pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
 
@@ -151,9 +149,9 @@ async def test_connection_without_auth_emits_ssh_connection(
     # 接続確立 → 認証試行なし → 切断（validate_password は呼ばない）
     server.connection_made(conn)
     # バグ条件の前提: 認証試行が 0 回であること
-    assert server._attempts == NO_AUTH_ATTEMPTS, (
-        f"[{case_id}] 前提崩壊: connection_made 直後は認証試行 0 のはず"
-    )
+    assert (
+        server._attempts == NO_AUTH_ATTEMPTS
+    ), f"[{case_id}] 前提崩壊: connection_made 直後は認証試行 0 のはず"
     server.connection_lost(lost_exc)
 
     # 同期 connection_lost からスケジュールされた発行タスクを消化する
@@ -171,22 +169,22 @@ async def test_connection_without_auth_emits_ssh_connection(
     event = ssh_conn_events[0]
     assert event.source_ip == source_ip, f"[{case_id}] source_ip が接続元 IP と一致するべき"
     assert event.protocol == "ssh", f"[{case_id}] protocol は 'ssh' であるべき"
-    assert event.destination_port == honeypot.port, (
-        f"[{case_id}] destination_port は honeypot.port と一致するべき"
-    )
+    assert (
+        event.destination_port == honeypot.port
+    ), f"[{case_id}] destination_port は honeypot.port と一致するべき"
 
     # raw_data の検証（design: Property 1 / 案B の dict 構築）
-    assert event.raw_data["auth_attempts"] == NO_AUTH_ATTEMPTS, (
-        f"[{case_id}] raw_data.auth_attempts は 0 であるべき"
-    )
+    assert (
+        event.raw_data["auth_attempts"] == NO_AUTH_ATTEMPTS
+    ), f"[{case_id}] raw_data.auth_attempts は 0 であるべき"
     duration = event.raw_data["connection_duration"]
-    assert isinstance(duration, (int, float)) and duration >= 0, (
-        f"[{case_id}] raw_data.connection_duration は 0 以上であるべき"
-    )
+    assert (
+        isinstance(duration, (int, float)) and duration >= 0
+    ), f"[{case_id}] raw_data.connection_duration は 0 以上であるべき"
     # client_version は空文字でも含まれること（Requirement 2.3）
-    assert "client_version" in event.raw_data, (
-        f"[{case_id}] raw_data に client_version が含まれるべき（空文字も許容）"
-    )
-    assert event.raw_data["client_version"] == client_version, (
-        f"[{case_id}] raw_data.client_version は取得値と一致するべき"
-    )
+    assert (
+        "client_version" in event.raw_data
+    ), f"[{case_id}] raw_data に client_version が含まれるべき（空文字も許容）"
+    assert (
+        event.raw_data["client_version"] == client_version
+    ), f"[{case_id}] raw_data.client_version は取得値と一致するべき"

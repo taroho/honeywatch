@@ -60,6 +60,7 @@
 
 1. WHEN Timeline が Monthly_Bucket のデータを表示する, THE Timeline SHALL 横軸ラベルを年月（`YYYY/MM`）形式で表示する。
 2. WHEN Timeline が Monthly_Bucket 以外（分 / 15分 / 時間）のデータを表示する, THE Timeline SHALL 横軸ラベルを従来どおり時刻（時:分）形式で表示する。
+   - **変更（spec 5.03）:** period=`7d` のときは日付つき（`MM/DD HH:mm`）で表示する。また Monthly_Bucket の区切りと `YYYY/MM` ラベルは日本時間（`Asia/Tokyo`）にした。
 3. THE Timeline SHALL 各データポイントのプロトコル別内訳（Total / SSH / HTTP）の表示を月単位化によって変更しない。
 
 ### Requirement 5: 非機能・スコープ制約

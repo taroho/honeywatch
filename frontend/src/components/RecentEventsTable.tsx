@@ -1,4 +1,5 @@
 import type { AttackEvent } from "../types";
+import { IpLink } from "./IpLink";
 
 /**
  * 最新イベントテーブルコンポーネント
@@ -7,9 +8,11 @@ import type { AttackEvent } from "../types";
 interface RecentEventsTableProps {
   data: AttackEvent[];
   loading: boolean;
+  /** IP がクリックされたときに呼ばれる（任意） */
+  onSelectIp?: (ip: string) => void;
 }
 
-export function RecentEventsTable({ data, loading }: RecentEventsTableProps) {
+export function RecentEventsTable({ data, loading, onSelectIp }: RecentEventsTableProps) {
   if (loading) {
     return (
       <div className="bg-hw-card border border-hw-border rounded-lg p-4">
@@ -50,8 +53,8 @@ export function RecentEventsTable({ data, loading }: RecentEventsTableProps) {
                   <td className="py-2 pr-4 text-gray-300 font-mono text-xs">
                     {new Date(event.timestamp).toLocaleTimeString("ja-JP")}
                   </td>
-                  <td className="py-2 pr-4 font-mono text-gray-200">
-                    {event.source_ip}
+                  <td className="py-2 pr-4 text-gray-200">
+                    <IpLink ip={event.source_ip} onSelect={onSelectIp} />
                   </td>
                   <td className="py-2 pr-4 text-gray-400">
                     {event.destination_port}

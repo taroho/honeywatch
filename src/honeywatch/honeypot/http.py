@@ -5,12 +5,13 @@ aiohttp を使用して HTTP サーバーを模倣する。
 """
 
 import asyncio
+import json
 from dataclasses import dataclass
 from urllib.parse import parse_qs
 
 from aiohttp import web
 
-from honeywatch.collector.events import AttackEvent, HTTPEventData
+from honeywatch.collector.events import AttackEvent, EventType, HTTPEventData
 from honeywatch.collector.handler import EventQueue
 from honeywatch.core.config import get_max_credential_length, get_settings
 from honeywatch.core.logging import get_logger
@@ -92,6 +93,15 @@ LOGIN_PATH = "/login"
 # 超過分のボディを永続化しない（要件 1.6）。
 MAX_BODY_SIZE = 1_048_576
 
+# 本文を同時に読み込むリクエスト数の上限（セキュリティ精査 M1）。
+# 1 件あたり最大 MAX_BODY_SIZE を読み込むため、同時実行数を抑えて
+# 大量アクセス時のメモリ使用量を「上限 × 1 MB」程度に収める。
+# 上限に達しているときは本文を読まずに（body_preview なしで）記録を続ける。
+MAX_CONCURRENT_BODY_READS = 32
+# 本文の読み込みにかけてよい最大秒数。少しずつ送ってくる遅いクライアントが
+# 読み込み枠を占有し続けるのを防ぐ。超えた場合は本文なしとして扱う。
+BODY_READ_TIMEOUT = 10.0
+
 # ログインエンドポイントで許可する HTTP メソッド（要件 1.7）。
 # これ以外のメソッドは 405 を返す。
 LOGIN_ALLOWED_METHODS = {"GET", "POST"}
@@ -103,6 +113,26 @@ LOGIN_ALLOWED_METHODS = {"GET", "POST"}
 # 8 KB とする（修正 spec 7.02。従来は 1024）。読み取り上限 MAX_BODY_SIZE（1 MB）
 # とは別レイヤーで、あくまで「保存する断片の長さ」を表す。
 BODY_PREVIEW_LIMIT = 8192
+
+
+def _raw_query(request: web.Request) -> str | None:
+    """クエリ文字列を、送られてきたまま（URL エンコード済み）の形で返す（修正 spec 7.03）.
+
+    ``request.path`` には ``?`` より後ろが含まれないため、クエリに入れた攻撃
+    （``/shell?cmd=;wget ...`` や CVE-2024-4577 の ``?%ADd+allow_url_include=1`` など）が
+    記録から抜け落ちていた。デコードすると ``%AD`` のようなバイト列の痕跡が消えるため、
+    記録には送られてきたままの形を使い、分類側でデコードして検査する。
+
+    Args:
+        request: 受信した HTTP リクエスト
+
+    Returns:
+        クエリ文字列。無い場合は None。
+    """
+    # request.rel_url.raw_query_string は yarl が正規化する（%3d → %3D、%2F → / など）ため、
+    # リクエスト行の生の値（raw_path）から `?` より後ろを取り出す。
+    _path, sep, query = request.raw_path.partition("?")
+    return query if sep and query else None
 
 
 def _body_preview_from_bytes(body: bytes) -> str | None:
@@ -180,9 +210,14 @@ class HTTPHoneypot(BaseHoneypot):
         self._port = settings.honeypot.http_port
         # イベントに記録する宛先ポート（外部公開ポート）
         self._reported_port = settings.honeypot.http_reported_port
+        # 待ち受けポート（コンテナ内）→ 記録する宛先ポート。2 つ目の待ち受けポート
+        # （HONEYPOT_HTTP_ALT_PORT）があれば含まれる（修正 spec 2.03）
+        self._listeners = settings.honeypot.http_listeners
         self._app: web.Application | None = None
         self._runner: web.AppRunner | None = None
-        self._site: web.TCPSite | None = None
+        self._sites: list[web.TCPSite] = []
+        # 本文の同時読み込み数を制限するセマフォ（MAX_CONCURRENT_BODY_READS）
+        self._body_read_slots = asyncio.Semaphore(MAX_CONCURRENT_BODY_READS)
 
     @property
     def name(self) -> str:
@@ -206,13 +241,15 @@ class HTTPHoneypot(BaseHoneypot):
         # サーバー起動
         self._runner = web.AppRunner(self._app)
         await self._runner.setup()
-        self._site = web.TCPSite(self._runner, self._host, self._port)
-        await self._site.start()
+        for listen_port in self._listeners:
+            site = web.TCPSite(self._runner, self._host, listen_port)
+            await site.start()
+            self._sites.append(site)
 
         logger.info(
             "http_honeypot.started",
             host=self._host,
-            port=self._port,
+            ports=self._listeners,
         )
 
         # 停止されるまで無限待機（stop() で CancelledError が発生する）
@@ -225,12 +262,27 @@ class HTTPHoneypot(BaseHoneypot):
         """HTTP Honeypot サーバーを停止する."""
         await self.stop_flush_loop()
 
-        if self._site is not None:
-            await self._site.stop()
+        for site in self._sites:
+            await site.stop()
+        self._sites = []
         if self._runner is not None:
             await self._runner.cleanup()
 
         logger.info("http_honeypot.stopped")
+
+    def _destination_port(self, request: web.Request) -> int:
+        """リクエストを受けた待ち受けポートから、記録する宛先ポートを返す（修正 spec 2.03）.
+
+        Args:
+            request: 受信した HTTP リクエスト
+
+        Returns:
+            記録する宛先ポート。待ち受けポートが分からない場合は主ポートの公開ポート。
+        """
+        sockname = request.transport.get_extra_info("sockname") if request.transport else None
+        if isinstance(sockname, tuple) and len(sockname) >= 2:
+            return self._listeners.get(sockname[1], self._reported_port)
+        return self._reported_port
 
     async def _handle_request(self, request: web.Request) -> web.Response:
         """全リクエストを処理し、イベントを記録してレスポンスを返す.
@@ -257,12 +309,9 @@ class HTTPHoneypot(BaseHoneypot):
         source_port = peername[1] if peername else 0
 
         # リクエストボディの先頭 BODY_PREVIEW_LIMIT バイトを取得（共通ヘルパで文字列化）
-        body_preview: str | None = None
-        try:
-            body_bytes = await request.read()
-            body_preview = _body_preview_from_bytes(body_bytes)
-        except Exception as e:  # noqa: BLE001 — ボディ取得失敗は記録して継続
-            logger.debug("http_honeypot.body_read_failed", error=str(e))
+        # 上限（MAX_BODY_SIZE）超過・読み取り失敗・読み込み枠の不足のときは None。
+        body_bytes = await self._read_body_limited(request)
+        body_preview = _body_preview_from_bytes(body_bytes) if body_bytes is not None else None
 
         # ヘッダーを辞書に変換
         headers = {k: v for k, v in request.headers.items()}
@@ -277,6 +326,7 @@ class HTTPHoneypot(BaseHoneypot):
         http_data = HTTPEventData(
             method=request.method,
             path=request.path,
+            query=_raw_query(request),
             headers=headers,
             user_agent=user_agent,
             body_preview=body_preview,
@@ -286,9 +336,9 @@ class HTTPHoneypot(BaseHoneypot):
         event = AttackEvent(
             source_ip=source_ip,
             source_port=source_port,
-            destination_port=self._reported_port,
+            destination_port=self._destination_port(request),
             protocol="http",
-            event_type="http_request",
+            event_type=EventType.HTTP_REQUEST,
             raw_data=http_data.model_dump(),
         )
 
@@ -328,6 +378,11 @@ class HTTPHoneypot(BaseHoneypot):
         （ボディ取得失敗は記録して継続）を踏襲し、デバッグログを出して空ボディ
         （``b""``）として継続する（要件 2.5 の「記録処理を中断しない」に整合）。
 
+        大量アクセス対策（セキュリティ精査 M1）として、同時に本文を読み込む
+        リクエスト数を MAX_CONCURRENT_BODY_READS に制限し、1 件の読み込みは
+        BODY_READ_TIMEOUT 秒で打ち切る。枠が空いていない場合とタイムアウトした
+        場合は、本文を読まずに空ボディ（``b""``）として記録を続ける。
+
         Args:
             request: 受信した HTTP リクエスト。
 
@@ -340,19 +395,29 @@ class HTTPHoneypot(BaseHoneypot):
         if content_length is not None and content_length > MAX_BODY_SIZE:
             return None
 
+        # 読み込み枠が埋まっている場合は待たずに本文なしで続ける（M1）。
+        if self._body_read_slots.locked():
+            logger.debug("http_honeypot.body_read_skipped", reason="too_many_concurrent_reads")
+            return b""
+
         # 2) 逐次読み取り。累積サイズが上限を超えた時点で打ち切る。
         chunks: list[bytes] = []
         total = 0
-        try:
-            async for chunk in request.content.iter_chunked(8192):
-                total += len(chunk)
-                if total > MAX_BODY_SIZE:
-                    # 超過分は保持せず拒否する（要件 1.6）。
-                    return None
-                chunks.append(chunk)
-        except Exception as e:  # noqa: BLE001 — ボディ取得失敗は記録して継続
-            logger.debug("http_honeypot.body_read_failed", error=str(e))
-            return b""
+        async with self._body_read_slots:
+            try:
+                async with asyncio.timeout(BODY_READ_TIMEOUT):
+                    async for chunk in request.content.iter_chunked(8192):
+                        total += len(chunk)
+                        if total > MAX_BODY_SIZE:
+                            # 超過分は保持せず拒否する（要件 1.6）。
+                            return None
+                        chunks.append(chunk)
+            except TimeoutError:
+                logger.debug("http_honeypot.body_read_timeout", timeout=BODY_READ_TIMEOUT)
+                return b""
+            except Exception as e:  # noqa: BLE001 — ボディ取得失敗は記録して継続
+                logger.debug("http_honeypot.body_read_failed", error=str(e))
+                return b""
 
         return b"".join(chunks)
 
@@ -363,7 +428,7 @@ class HTTPHoneypot(BaseHoneypot):
         - POST: ボディ上限を確認し、超過時は 413（イベント発行しない、要件 1.6）。
           上限内なら認証情報を抽出し、``http_login_attempt`` イベントを 1 件発行
           して 401 を返す（要件 1.5。イベント発行の詳細は後続タスクで拡張）。
-        - GET / POST 以外のメソッド: 405（要件 1.7）。
+        - GET / POST 以外のメソッド: http_request イベントを記録して 405（要件 1.7）。
 
         いずれのレスポンスにも ``FAKE_SERVER_HEADERS`` を付与する（要件 1.4）。
         ログには path / status / method / email 長・エラー種別のみを記録し、
@@ -378,7 +443,31 @@ class HTTPHoneypot(BaseHoneypot):
         method = request.method
 
         # GET / POST 以外は許可しない（要件 1.7）。
+        # /login 以外のパスと同じく「全リクエストを記録する」方針に合わせ、
+        # http_request イベントとして記録してから 405 を返す（spec 7 design.md:368）。
         if method not in LOGIN_ALLOWED_METHODS:
+            raw_body = await self._read_body_limited(request)
+            peername = request.transport.get_extra_info("peername") if request.transport else None
+            not_allowed_data = HTTPEventData(
+                method=method,
+                path=request.path,
+                query=_raw_query(request),
+                headers={k: v for k, v in request.headers.items()},
+                user_agent=request.headers.get("User-Agent", ""),
+                # 1 MB 超（None）のボディは保存しない
+                body_preview=_body_preview_from_bytes(raw_body) if raw_body else None,
+                status_code=405,
+            )
+            await self.emit_event(
+                AttackEvent(
+                    source_ip=request.remote or "0.0.0.0",
+                    source_port=peername[1] if peername else 0,
+                    destination_port=self._destination_port(request),
+                    protocol="http",
+                    event_type=EventType.HTTP_REQUEST,
+                    raw_data=not_allowed_data.model_dump(),
+                )
+            )
             logger.info(
                 "http_honeypot.login_method_not_allowed",
                 method=method,
@@ -397,13 +486,12 @@ class HTTPHoneypot(BaseHoneypot):
             # ログインページへのアクセス自体も観測価値があるため、他パスと同様に
             # http_request イベントとして記録する（email/password は未送信なので None）。
             source_ip = request.remote or "0.0.0.0"
-            peername = (
-                request.transport.get_extra_info("peername") if request.transport else None
-            )
+            peername = request.transport.get_extra_info("peername") if request.transport else None
             source_port = peername[1] if peername else 0
             get_event_data = HTTPEventData(
                 method=method,
                 path=request.path,
+                query=_raw_query(request),
                 headers={k: v for k, v in request.headers.items()},
                 user_agent=request.headers.get("User-Agent", ""),
                 body_preview=None,
@@ -412,9 +500,9 @@ class HTTPHoneypot(BaseHoneypot):
             get_event = AttackEvent(
                 source_ip=source_ip,
                 source_port=source_port,
-                destination_port=self._reported_port,
+                destination_port=self._destination_port(request),
                 protocol="http",
-                event_type="http_request",
+                event_type=EventType.HTTP_REQUEST,
                 raw_data=get_event_data.model_dump(),
             )
             await self.emit_event(get_event)
@@ -451,7 +539,7 @@ class HTTPHoneypot(BaseHoneypot):
         # 認証情報を抽出する（切り詰め・form 解析失敗ハンドリングは _extract_credentials
         # 内で完結し、例外は送出しない）。POST の正常系イベント発行（HTTPEventData の
         # email/password 設定・AttackEvent 生成・emit_event）はこの経路で行う。
-        submission = self._extract_credentials(raw_body)
+        submission = self._extract_credentials(raw_body, request.headers.get("Content-Type"))
 
         # 「実際に存在し非空だったか」を空文字判定で確認し、存在かつ非空のときのみ
         # raw_data に str を設定、それ以外は None とする（要件 2.2/2.3 と 3.4 の整合）。
@@ -471,6 +559,7 @@ class HTTPHoneypot(BaseHoneypot):
         http_data = HTTPEventData(
             method=method,
             path=request.path,
+            query=_raw_query(request),
             headers={k: v for k, v in request.headers.items()},
             user_agent=request.headers.get("User-Agent", ""),
             body_preview=body_preview,
@@ -482,9 +571,9 @@ class HTTPHoneypot(BaseHoneypot):
         event = AttackEvent(
             source_ip=source_ip,
             source_port=source_port,
-            destination_port=self._reported_port,
+            destination_port=self._destination_port(request),
             protocol="http",
-            event_type="http_login_attempt",
+            event_type=EventType.HTTP_LOGIN_ATTEMPT,
             raw_data=http_data.model_dump(),
         )
 
@@ -510,9 +599,7 @@ class HTTPHoneypot(BaseHoneypot):
             headers=FAKE_SERVER_HEADERS,
         )
 
-    def _determine_response(
-        self, method: str, path: str
-    ) -> tuple[int, str, str]:
+    def _determine_response(self, method: str, path: str) -> tuple[int, str, str]:
         """パスに応じたレスポンスを決定する.
 
         Args:
@@ -535,23 +622,33 @@ class HTTPHoneypot(BaseHoneypot):
         if path_lower in ADMIN_PATHS:
             return 401, HTML_LOGIN, "text/html"
 
-        # API パス（JSON エラーを返す）
-        if path.startswith("/api"):
+        # API パス（JSON エラーを返す）。/api そのものと /api/ 配下だけを対象にし、
+        # /api.php や /apiary のような別パスは 404 にする。
+        if path == "/api" or path.startswith("/api/"):
             return 403, '{"error": "Forbidden", "message": "Access denied"}', "application/json"
 
         # その他（404）
         return 404, HTML_404, "text/html"
 
-    def _extract_credentials(self, raw_body: bytes) -> CredentialSubmission:
-        """form ボディから email / password を抽出・切り詰めする（要件 2）.
+    def _extract_credentials(
+        self, raw_body: bytes, content_type: str | None = None
+    ) -> CredentialSubmission:
+        """ログインボディから email / password を抽出・切り詰めする（要件 2）.
 
-        ``application/x-www-form-urlencoded`` 形式のボディを標準ライブラリの
-        ``urllib.parse.parse_qs`` で解析する。解析可能なら ``email`` / ``password``
-        フィールドの値を取り出し、Max_Credential_Length で切り詰める（要件 2.1,
-        2.4）。フィールドが存在しない、または値が空のときは空文字列とする
-        （要件 2.2, 2.3）。ボディが form 形式として解析できない（UTF-8 として
-        デコードできない等）場合は email / password をいずれも空文字列、
-        ``parsed=False`` とし、例外を送出せず呼び出し側の処理継続を可能にする
+        Content-Type に応じて解析方法を切り替える。
+
+        - ``application/x-www-form-urlencoded``、または Content-Type が無い場合:
+          ``urllib.parse.parse_qs`` で form として解析する。Content-Type を付けずに
+          form を送るボットが多いため、無い場合も form として扱う。
+        - ``application/json``（``+json`` を含む）: JSON オブジェクトとして解析し、
+          ``email`` / ``password`` キーの文字列値を取り出す。JSON で認証情報を送る
+          ログイン試行も構造化して記録するため（form だけだと取りこぼしていた）。
+        - それ以外（multipart、text/plain 等）: 解析しない。
+
+        抽出した値は Max_Credential_Length で切り詰める（要件 2.1, 2.4）。フィールドが
+        存在しない、または値が空のときは空文字列とする（要件 2.2, 2.3）。解析しない
+        形式・解析に失敗したボディ（不正な UTF-8 / JSON、JSON がオブジェクトでない）・
+        空ボディは、email / password を空文字列、``parsed=False`` とし、例外を送出しない
         （要件 2.5）。
 
         切り詰め後の email / password の「実際に存在し非空だったか」は、
@@ -560,28 +657,51 @@ class HTTPHoneypot(BaseHoneypot):
 
         Args:
             raw_body: リクエストボディのバイト列。
+            content_type: リクエストの Content-Type ヘッダー値（パラメータ付き可）。
+                None または空文字列は「指定なし」として form 扱いにする。
 
         Returns:
             抽出・切り詰め済みの CredentialSubmission。
         """
         limit = get_max_credential_length()
+        not_parsed = CredentialSubmission(email="", password="", parsed=False)
 
-        # ボディを UTF-8 としてデコードする。デコードできない（ランダムバイト等の
-        # 非 form ボディ）場合は form 形式として解析不能とみなす（要件 2.5）。
+        if not raw_body:
+            return not_parsed
+
+        mime = (content_type or "").split(";", 1)[0].strip().lower()
+        is_json = mime == "application/json" or mime.endswith("+json")
+        is_form = mime in ("", "application/x-www-form-urlencoded")
+        if not (is_json or is_form):
+            return not_parsed
+
+        # ボディを UTF-8 としてデコードする。デコードできない（ランダムバイト等）
+        # 場合は解析不能とみなす（要件 2.5）。
         try:
             decoded = raw_body.decode("utf-8")
         except UnicodeDecodeError:
-            return CredentialSubmission(email="", password="", parsed=False)
+            return not_parsed
 
-        # parse_qs は非 form 文字列でも例外を送出しないため、デコードに成功した
-        # 時点で form 解析成功とみなす。該当フィールドが無ければ空文字列になる。
-        parsed_qs = parse_qs(decoded, keep_blank_values=True)
-
-        # parse_qs は値をリストで返すため先頭要素を採用する。欠落時は空文字列。
-        email_values = parsed_qs.get("email", [])
-        password_values = parsed_qs.get("password", [])
-        email = email_values[0] if email_values else ""
-        password = password_values[0] if password_values else ""
+        email = ""
+        password = ""
+        if is_json:
+            try:
+                payload = json.loads(decoded)
+            except ValueError:
+                return not_parsed
+            if not isinstance(payload, dict):
+                return not_parsed
+            email_value = payload.get("email")
+            password_value = payload.get("password")
+            email = email_value if isinstance(email_value, str) else ""
+            password = password_value if isinstance(password_value, str) else ""
+        else:
+            # parse_qs は値をリストで返すため先頭要素を採用する。欠落時は空文字列。
+            parsed_qs = parse_qs(decoded, keep_blank_values=True)
+            email_values = parsed_qs.get("email", [])
+            password_values = parsed_qs.get("password", [])
+            email = email_values[0] if email_values else ""
+            password = password_values[0] if password_values else ""
 
         return CredentialSubmission(
             email=_truncate(email, limit),

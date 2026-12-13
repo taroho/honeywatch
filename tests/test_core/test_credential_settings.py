@@ -13,7 +13,6 @@ Redis / DB に依存しない純粋ロジック・設定レイヤーのテスト
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from pydantic import ValidationError
 
 from honeywatch.core import config
 from honeywatch.core.config import (
@@ -65,40 +64,44 @@ def test_get_max_credential_length_default_without_env() -> None:
     assert get_max_credential_length() == 256
 
 
-def test_get_max_credential_length_falls_back_on_non_integer(
+def test_env_var_name_follows_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """spec の環境変数名 CREDENTIAL_MAX_CREDENTIAL_LENGTH で設定できる.
+
+    _Requirements: 5.3_
+    """
+    monkeypatch.setenv("CREDENTIAL_MAX_CREDENTIAL_LENGTH", "10")
+    assert CredentialSettings().max_credential_length == 10
+
+
+def test_legacy_raw_env_var_name_still_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    """後方互換: CREDENTIAL_MAX_CREDENTIAL_LENGTH_RAW でも設定できる."""
+    monkeypatch.setenv("CREDENTIAL_MAX_CREDENTIAL_LENGTH_RAW", "20")
+    assert CredentialSettings().max_credential_length == 20
+
+
+@pytest.mark.parametrize("value", ["abc", "1.5", ""])
+def test_non_integer_env_falls_back_to_default(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """非整数の環境変数でも例外を送出せず 256 にフォールバックする.
+
+    以前は CredentialSettings 構築時（= import 時）に ValidationError で
+    プロセスが起動できなかった。
+
+    _Requirements: 5.4_
+    """
+    monkeypatch.setenv("CREDENTIAL_MAX_CREDENTIAL_LENGTH", value)
+    assert CredentialSettings().max_credential_length == 256
+
+
+def test_get_max_credential_length_falls_back_on_settings_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """非整数文字列設定時は ValidationError を捕捉し 256 にフォールバックする.
-
-    環境変数 ``CREDENTIAL_MAX_CREDENTIAL_LENGTH`` に非整数文字列（例: "abc"）
-    が指定されると pydantic の ValidationError が発生する。get_settings() が
-    その検証失敗を送出する状況を再現し、get_max_credential_length() が例外を
-    送出せず既定値 256 を返すことを確認する（要件 5.4）。
-
-    get_settings() は credential サブ設定をインポート時のデフォルトインスタンス
-    で保持するため環境変数を実行時に再読込しない。そのため、非整数文字列による
-    ValidationError が発生する状況を get_settings の差し替えで忠実に再現する。
+    """get_settings() 自体が失敗しても 256 を返す（防御的フォールバック）.
 
     _Requirements: 5.4_
     """
 
-    def _raise_validation_error() -> config.Settings:
-        # 非整数文字列を渡したときに実際に送出される ValidationError を再現する。
-        CredentialSettings(max_credential_length_raw="abc")
-        # 到達しない（上行で ValidationError が送出される）。
-        raise AssertionError("ValidationError が送出されるはず")
+    def _raise() -> config.Settings:
+        raise ValueError("settings broken")
 
-    monkeypatch.setattr(config, "get_settings", _raise_validation_error)
-
-    # get_settings() 内で ValidationError が送出されても、例外を捕捉して 256 を返す。
+    monkeypatch.setattr(config, "get_settings", _raise)
     assert get_max_credential_length() == 256
-
-
-def test_credential_settings_raises_validation_error_on_non_integer() -> None:
-    """参考: 非整数文字列は CredentialSettings 構築時に ValidationError となる.
-
-    get_max_credential_length のフォールバック対象となる失敗条件
-    （非整数文字列が ValidationError を引き起こす）が実在することを確認する。
-    """
-    with pytest.raises(ValidationError):
-        CredentialSettings(max_credential_length_raw="abc")

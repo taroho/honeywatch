@@ -113,7 +113,5 @@ def test_risk_ranking_limit_preserved(client: TestClient) -> None:
         repo = repo_cls.return_value
         repo.get_ip_aggregates_for_ranking = AsyncMock(return_value=[])
         # 範囲外 limit は 422
-        response = client.get(
-            f"{_BASE}/risk-ranking", params={"period": "24h", "limit": "0"}
-        )
+        response = client.get(f"{_BASE}/risk-ranking", params={"period": "24h", "limit": "0"})
     assert response.status_code == 422

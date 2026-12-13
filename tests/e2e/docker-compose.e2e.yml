@@ -1,0 +1,50 @@
+# E2E テスト用の上書き設定（docker/docker-compose.yml に重ねて使う）
+#
+# 本番構成をそのまま起動しつつ、次だけを変える:
+# - プロジェクト名とコンテナ名を分け、動作中の本番/開発スタックと衝突させない
+# - ホスト側ポートを 127.0.0.1 の高番ポートに置き換える（22/80 等は使わない）
+# - 環境変数はテスト用の e2e.env を使う（開発者の .env に依存しない）
+#
+# パスは docker/ ディレクトリ基準で解決される。
+name: honeywatch-e2e
+
+services:
+  postgres:
+    container_name: !reset null
+    ports: !override
+      - "127.0.0.1:15432:5432"
+
+  redis:
+    container_name: !reset null
+    ports: !reset []
+
+  worker:
+    container_name: !reset null
+    env_file: !override
+      - ../tests/e2e/e2e.env
+
+  api:
+    container_name: !reset null
+    # nginx-frontend.conf はコンテナ名 honeywatch-api で API を参照するため、
+    # コンテナ名を外した代わりにネットワーク上の別名として同じ名前を付ける
+    networks: !override
+      internal_net:
+        aliases:
+          - honeywatch-api
+    env_file: !override
+      - ../tests/e2e/e2e.env
+    ports: !override
+      - "127.0.0.1:18000:8000"
+
+  honeypot:
+    container_name: !reset null
+    # Honeypot は env_file を使わず、compose の変数展開（--env-file e2e.env）で必要な値だけを受け取る
+    ports: !override
+      - "127.0.0.1:12222:2222"
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:18081:8081"
+
+  frontend:
+    container_name: !reset null
+    ports: !override
+      - "127.0.0.1:13000:3000"

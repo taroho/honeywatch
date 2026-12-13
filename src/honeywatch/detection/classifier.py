@@ -5,8 +5,9 @@ AttackEvent を攻撃タイプに分類し、Severity を判定する。
 """
 
 from dataclasses import dataclass, field
+from urllib.parse import unquote_plus
 
-from honeywatch.collector.events import AttackEvent
+from honeywatch.collector.events import AttackEvent, EventType
 from honeywatch.core.logging import get_logger
 from honeywatch.detection.patterns import DetectionRules
 
@@ -119,13 +120,19 @@ class AttackClassifier:
         if not patterns:
             return False
 
-        # HTTP のパス・ボディを検査対象にする
+        # HTTP のパス・クエリ・ボディを検査対象にする。
+        # クエリは送られてきたまま（URL エンコード済み）なので、デコードした形も検査する
+        # （例: `cmd=%3Bwget+http...` → `cmd=;wget http...`。修正 spec 7.03）。
         targets: list[str] = []
         if event.protocol == "http":
             path = event.raw_data.get("path")
+            query = event.raw_data.get("query")
             body = event.raw_data.get("body_preview")
             if isinstance(path, str):
                 targets.append(path)
+            if isinstance(query, str):
+                targets.append(query)
+                targets.append(unquote_plus(query))
             if isinstance(body, str):
                 targets.append(body)
 
@@ -153,7 +160,7 @@ class AttackClassifier:
             return username_match or password_match
 
         # HTTP 分岐: ログインフォームの認証試行（http_login_attempt）のみ対象（要件 4.1）
-        if event.protocol == "http" and event.event_type == "http_login_attempt":
+        if event.protocol == "http" and event.event_type == EventType.HTTP_LOGIN_ATTEMPT:
             # Detection_Rules で HTTP 判定が無効化されている場合は非該当（要件 4.2 の WHERE 条件）
             if not rule.http_enabled:
                 return False
@@ -195,8 +202,10 @@ class AttackClassifier:
         if not isinstance(path, str):
             return False
 
-        # パスがルール定義のいずれかで始まるか
-        return any(path.startswith(scan_path) for scan_path in rule.paths)
+        # パスがルール定義のいずれかで始まるか。大文字・小文字は区別しない
+        # （応答側の _determine_response と同じく、/WP-LOGIN.PHP も対象にする。修正 spec 2.03）
+        path_lower = path.lower()
+        return any(path_lower.startswith(scan_path.lower()) for scan_path in rule.paths)
 
 
 class SeverityEvaluator:

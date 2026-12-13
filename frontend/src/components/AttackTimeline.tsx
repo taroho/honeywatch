@@ -9,6 +9,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import type { TimelinePoint } from "../types";
+import { formatTimelineLabel } from "../utils/timeline";
 
 /**
  * 攻撃タイムライン折れ線グラフ
@@ -17,7 +18,7 @@ import type { TimelinePoint } from "../types";
 interface AttackTimelineProps {
   data: TimelinePoint[];
   loading: boolean;
-  /** 選択中の集計期間。1y / all のとき横軸ラベルを年月表示に切り替える */
+  /** 選択中の集計期間。横軸ラベルの形式を切り替える（1y / all は年月、7d は日付つき） */
   period: string;
 }
 
@@ -30,19 +31,11 @@ export function AttackTimeline({ data, loading, period }: AttackTimelineProps) {
     );
   }
 
-  // 1y / all は月単位バケットのため横軸を年月（YYYY/MM）で表示する。
-  // それ以外は従来どおり時刻（時:分）で表示する。
-  const isMonthly = period === "1y" || period === "all";
-  const formatted = data.map((point) => {
-    const d = new Date(point.timestamp);
-    const time = isMonthly
-      ? `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}`
-      : d.toLocaleTimeString("ja-JP", {
-          hour: "2-digit",
-          minute: "2-digit",
-        });
-    return { ...point, time };
-  });
+  // 横軸ラベル: 1y / all は年月（YYYY/MM）、7d は日付つき（MM/DD HH:mm）、それ以外は時刻（HH:mm）
+  const formatted = data.map((point) => ({
+    ...point,
+    time: formatTimelineLabel(point.timestamp, period),
+  }));
 
   return (
     <div className="bg-hw-card border border-hw-border rounded-lg p-4">

@@ -31,12 +31,15 @@ interface EventListPageProps {
   onNavigate: (view: View) => void;
   /** 現在表示中のビュー（ヘッダーのアクティブ表示に利用） */
   currentView: View;
+  /** IP 詳細ページへ遷移する（詳細モーダルから呼ぶ） */
+  onSelectIp?: (ip: string) => void;
 }
 
 export function EventListPage({
   onLogout,
   onNavigate,
   currentView,
+  onSelectIp,
 }: EventListPageProps) {
   // 一覧取得ロジック（page / filters / perPage を内部で保持）
   const { events, pagination, loading, error, filters, setPage, setFilters } =
@@ -143,6 +146,7 @@ export function EventListPage({
         <EventDetailModal
           event={selectedEvent}
           onClose={() => setSelectedEvent(null)}
+          onSelectIp={onSelectIp}
         />
       </div>
     </div>

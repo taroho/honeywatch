@@ -9,6 +9,9 @@ import asyncio
 import signal
 import uuid
 
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
 from honeywatch.collector.events import AttackEvent
 from honeywatch.collector.handler import EventQueue
 from honeywatch.core.config import get_settings
@@ -56,6 +59,8 @@ class EventWorker:
         self._ip_context_store: IPContextStore | None = None
         # Brute Force 判定用の時間窓（Detection Rule から取得）
         self._brute_force_window = 600
+        # Port Scan 判定用の時間窓（Detection Rule から取得）
+        self._port_scan_window = 300
 
     async def start(self) -> None:
         """ワーカーを起動し、イベント消費ループを開始する."""
@@ -79,6 +84,7 @@ class EventWorker:
         rules = DetectionRuleLoader.load()
         self._classifier = AttackClassifier(rules)
         self._brute_force_window = rules.attack_types.brute_force.time_window
+        self._port_scan_window = rules.attack_types.port_scan.time_window
         # IPContext ストア（Redis）に接続
         self._ip_context_store = IPContextStore()
         await self._ip_context_store.connect()
@@ -133,6 +139,7 @@ class EventWorker:
                 source_ip=event.source_ip,
                 destination_port=event.destination_port,
                 time_window=self._brute_force_window,
+                port_time_window=self._port_scan_window,
             )
 
             # 分類実行
@@ -197,6 +204,11 @@ class EventWorker:
                 )
                 return
 
+            except IntegrityError as e:
+                # 制約違反はリトライしても成功しないため、ループを抜けて処理を確定させる
+                await self._handle_integrity_error(entry_id, event, e)
+                return
+
             except Exception as e:
                 logger.warning(
                     "worker.db_error",
@@ -208,13 +220,61 @@ class EventWorker:
                     await asyncio.sleep(self._db_retry_delay * (attempt + 1))
                 else:
                     # 最大リトライ回数を超えた場合、ACK せずに次のイベントに進む
-                    # イベントは Redis 内に未 ACK として残り、再起動時に再処理される
+                    # イベントは Redis 内に未 ACK として残り、EventQueue.consume が
+                    # 定期的にペンディングを読み直すことで DB 復旧後に再処理される
                     logger.error(
                         "worker.event_failed",
                         event_id=str(event.id),
                         entry_id=entry_id,
                         error=str(e),
                     )
+
+    async def _handle_integrity_error(
+        self, entry_id: str, event: AttackEvent, error: IntegrityError
+    ) -> None:
+        """DB の制約違反を処理する.
+
+        同じ ID のイベントが既に保存済みなら（保存後に ACK だけ失敗して再配信された
+        ケース）、保存済みとして ACK する。それ以外の制約違反は再処理しても
+        成功しないため Dead Letter Stream に送る。
+
+        Args:
+            entry_id: Redis Stream エントリ ID
+            event: 保存に失敗したイベント
+            error: 発生した IntegrityError
+        """
+        assert self._event_queue is not None  # noqa: S101
+
+        already_saved = False
+        try:
+            async for session in get_session():
+                found = await session.execute(
+                    select(AttackEventModel.id).where(AttackEventModel.id == event.id)
+                )
+                already_saved = found.scalar_one_or_none() is not None
+        except Exception as e:  # noqa: BLE001 — 判定できなければ Dead Letter に回す
+            logger.warning("worker.duplicate_check_failed", error=str(e))
+
+        if already_saved:
+            logger.info(
+                "worker.event_already_saved",
+                event_id=str(event.id),
+                entry_id=entry_id,
+            )
+            await self._event_queue.ack(entry_id)
+            return
+
+        logger.error(
+            "worker.integrity_error",
+            event_id=str(event.id),
+            entry_id=entry_id,
+            error=str(error.orig) if error.orig is not None else str(error),
+        )
+        await self._event_queue.dead_letter(
+            entry_id,
+            {"event_json": event.to_json_str()},
+            reason=f"integrity_error: {error.orig if error.orig is not None else error}",
+        )
 
 
 async def run_worker(consumer_name: str = "worker-1") -> None:

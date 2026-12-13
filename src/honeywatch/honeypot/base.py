@@ -14,8 +14,12 @@ from honeywatch.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Redis 接続断時のメモリバッファ最大サイズ
+# Redis 接続断時のメモリバッファ最大サイズ（件数）
 MAX_BUFFER_SIZE = 10000
+# メモリバッファの合計サイズの上限（JSON にしたときのバイト数の合計。セキュリティ精査 M1）。
+# 1 件が最大で 8 KB の本文と全ヘッダーを持つため、件数だけでは 100 MB を超え得る。
+# どちらかの上限を超える場合は古いイベントから捨てる。
+MAX_BUFFER_BYTES = 32 * 1024 * 1024
 
 
 class BaseHoneypot(ABC):
@@ -33,7 +37,10 @@ class BaseHoneypot(ABC):
             event_queue: イベント投入先の EventQueue インスタンス
         """
         self._event_queue = event_queue
-        self._buffer: deque[AttackEvent] = deque(maxlen=MAX_BUFFER_SIZE)
+        self._buffer: deque[AttackEvent] = deque()
+        # _buffer の各イベントのサイズ（バイト）と、その合計
+        self._buffer_sizes: deque[int] = deque()
+        self._buffer_bytes = 0
         self._flush_task: asyncio.Task[None] | None = None
 
     @abstractmethod
@@ -75,7 +82,34 @@ class BaseHoneypot(ABC):
                 buffer_size=len(self._buffer),
                 error=str(e),
             )
-            self._buffer.append(event)
+            self._append_to_buffer(event)
+
+    def _append_to_buffer(self, event: AttackEvent) -> None:
+        """イベントをメモリバッファに追加する.
+
+        件数（MAX_BUFFER_SIZE）か合計サイズ（MAX_BUFFER_BYTES）の上限を超える場合は、
+        古いイベントから捨てて空きを作る。
+
+        Args:
+            event: バッファに追加するイベント
+        """
+        size = len(event.to_json_str().encode("utf-8"))
+        dropped = 0
+        while self._buffer and (
+            len(self._buffer) >= MAX_BUFFER_SIZE or self._buffer_bytes + size > MAX_BUFFER_BYTES
+        ):
+            self._pop_buffer()
+            dropped += 1
+        if dropped:
+            logger.warning("honeypot.buffer_dropped", honeypot=self.name, dropped=dropped)
+        self._buffer.append(event)
+        self._buffer_sizes.append(size)
+        self._buffer_bytes += size
+
+    def _pop_buffer(self) -> None:
+        """メモリバッファの先頭（最も古い）イベントを取り除く."""
+        self._buffer.popleft()
+        self._buffer_bytes -= self._buffer_sizes.popleft()
 
     async def _flush_buffer(self) -> None:
         """メモリバッファに溜まったイベントを Redis に flush する.
@@ -88,7 +122,7 @@ class BaseHoneypot(ABC):
             event = self._buffer[0]
             try:
                 await self._event_queue.publish(event)
-                self._buffer.popleft()
+                self._pop_buffer()
                 flushed += 1
             except (ConnectionError, OSError):
                 # まだ接続できない → flush を中断

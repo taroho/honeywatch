@@ -9,91 +9,83 @@ honeywatch/
 │   └── specs/                  # フィーチャー仕様
 ├── src/
 │   └── honeywatch/             # Python メインパッケージ
-│       ├── __init__.py
+│       ├── __main__.py         # python -m honeywatch（Worker 起動）
+│       ├── worker.py           # Worker エントリーポイント
 │       ├── honeypot/           # Honeypot 実装
-│       │   ├── __init__.py
+│       │   ├── __main__.py     # 全 Honeypot の一括起動・自動再起動
+│       │   ├── base.py         # Honeypot 基底クラス（Redis 断時のメモリバッファ）
 │       │   ├── ssh.py          # SSH Honeypot
-│       │   ├── http.py         # HTTP Honeypot
-│       │   └── base.py         # Honeypot 基底クラス
+│       │   └── http.py         # HTTP Honeypot（/login 専用ハンドラ含む）
 │       ├── collector/          # イベント収集・正規化
-│       │   ├── __init__.py
 │       │   ├── events.py       # イベントモデル定義
-│       │   └── handler.py      # イベントハンドラー
+│       │   └── handler.py      # EventQueue（Redis Stream、Dead Letter）
 │       ├── detection/          # 攻撃分類・パターン検出
-│       │   ├── __init__.py
-│       │   ├── classifier.py   # 攻撃タイプ分類
-│       │   ├── patterns.py     # 攻撃パターン定義
-│       │   └── mitre.py        # MITRE ATT&CK マッピング
+│       │   ├── classifier.py   # 攻撃タイプ・Severity 分類
+│       │   ├── patterns.py     # 検知ルール（YAML）の読み込み
+│       │   ├── ipcontext.py    # IP ごとの試行回数・接続ポート（Redis）
+│       │   └── backfill.py     # 未分類イベントの再分類バッチ
 │       ├── analysis/           # 分析ロジック
-│       │   ├── __init__.py
 │       │   ├── ip.py           # IP 分析・リスクスコア
-│       │   ├── timeline.py     # タイムライン分析
 │       │   └── geoip.py        # GeoIP ルックアップ
-│       ├── alert/              # アラート通知
-│       │   ├── __init__.py
-│       │   ├── rules.py        # アラートルール定義
-│       │   └── notifier.py     # 通知送信（Slack/Discord）
-│       ├── ai/                 # AI 分析（Phase 4）
-│       │   ├── __init__.py
-│       │   └── analyst.py      # LLM ベースの攻撃要約
 │       ├── api/                # FastAPI REST API
-│       │   ├── __init__.py
 │       │   ├── main.py         # FastAPI アプリケーション
-│       │   ├── routes/         # エンドポイント定義
-│       │   │   ├── __init__.py
-│       │   │   ├── dashboard.py
-│       │   │   ├── attacks.py
-│       │   │   ├── ips.py
-│       │   │   └── alerts.py
-│       │   └── deps.py         # 依存性注入
+│       │   ├── deps.py         # 依存性注入（DB セッション・Basic 認証・GeoIP）
+│       │   ├── period.py       # 期間（period）変換の共通ヘルパー
+│       │   └── routes/         # エンドポイント定義
+│       │       ├── health.py
+│       │       ├── dashboard.py
+│       │       ├── attacks.py  # /events
+│       │       ├── analysis.py # 攻撃タイプ・Severity・Risk ランキング・IP プロファイル
+│       │       └── geo.py
 │       ├── db/                 # データベース層
-│       │   ├── __init__.py
 │       │   ├── models.py       # SQLAlchemy モデル
 │       │   ├── session.py      # DB セッション管理
-│       │   └── repositories/   # リポジトリパターン
-│       │       ├── __init__.py
-│       │       ├── attack.py
-│       │       └── ip.py
+│       │   └── repositories/
+│       │       └── attack.py   # AttackEventRepository（全クエリ）
 │       ├── core/               # 共通設定・ユーティリティ
-│       │   ├── __init__.py
 │       │   ├── config.py       # 環境設定
 │       │   └── logging.py      # ロギング設定
-│       └── tasks/              # Celery 非同期タスク
-│           ├── __init__.py
-│           └── workers.py
+│       └── tasks/
+│           └── workers.py      # Event Worker（Redis Stream → PostgreSQL）
+├── config/
+│   └── detection_rules.yaml    # 検知ルール（閾値・パターン・Severity）
 ├── frontend/                   # React Dashboard
 │   ├── package.json
-│   ├── tsconfig.json
 │   ├── src/
-│   │   ├── App.tsx
+│   │   ├── App.tsx             # ビュー切替（ルーティングライブラリなし）
 │   │   ├── components/         # UI コンポーネント
-│   │   ├── pages/              # ページコンポーネント
+│   │   ├── pages/              # Dashboard / EventList / IpDetail / Login
 │   │   ├── hooks/              # カスタム React Hooks
 │   │   ├── api/                # API クライアント
-│   │   └── types/              # TypeScript 型定義
+│   │   ├── utils/              # 表示用ヘルパー
+│   │   ├── types/              # TypeScript 型定義
+│   │   └── test/               # Vitest のセットアップ
 │   └── public/
 ├── migrations/                 # Alembic マイグレーション
-│   ├── env.py
-│   └── versions/
-├── tests/                      # テスト
-│   ├── __init__.py
+├── tests/                      # テスト（pytest）
 │   ├── conftest.py
 │   ├── test_honeypot/
 │   ├── test_collector/
 │   ├── test_detection/
 │   ├── test_analysis/
-│   └── test_api/
+│   ├── test_api/
+│   ├── test_core/
+│   ├── test_tasks/
+│   ├── integration/            # testcontainers の結合テスト
+│   └── e2e/                    # Docker Compose の E2E テスト
 ├── docker/                     # Docker 関連
 │   ├── Dockerfile
 │   ├── Dockerfile.frontend
+│   ├── nginx-frontend.conf
 │   └── docker-compose.yml
 ├── docs/                       # プロジェクトドキュメント
 ├── pyproject.toml              # Python プロジェクト設定
 ├── alembic.ini                 # Alembic 設定
 ├── .env.example                # 環境変数テンプレート
-├── .gitignore
 └── README.md
 ```
+
+予定（未実装）のモジュール: `detection/mitre.py`（MITRE ATT&CK マッピング）、`alert/`（アラート通知、spec 6 の CloudWatch 連携を含む）、`ai/`（AI 分析、Phase 4）、`analysis/timeline.py`、`api/routes/ips.py`・`alerts.py`、`db/repositories/ip.py`。非同期処理は Celery ではなく Redis Stream + asyncio の Worker で行っている。
 
 ## アーキテクチャ方針
 

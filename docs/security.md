@@ -4,12 +4,15 @@
 
 HoneyWatch は攻撃者に意図的にサービスをさらすため、通常のアプリケーション以上にセキュリティ設計が重要です。本ドキュメントでは、設計上のセキュリティ判断を記載します。
 
+2026-12-12 のセキュリティ精査の結果と対応状況は [docs/security-review-2026-12-12.md](./security-review-2026-12-12.md) にまとめている。
+
 ## 脅威モデル
 
 | 脅威 | 対策 |
 |------|------|
-| Honeypot 経由で管理系に侵入 | ネットワーク分離（Honeypot → Redis のみ通信可能、DB/API に直接到達不可） |
-| 攻撃者が Honeypot のプロセスを掌握 | 最小権限（非 root ユーザー）、コンテナ隔離 |
+| Honeypot 経由で管理系に侵入 | ネットワーク分離（Honeypot がつながる `redis_net` には Redis しかおらず、DB / API / Worker に到達不可）、Honeypot には DB / API の認証情報を渡さない、Redis のパスワード認証、非 root・読み取り専用のコンテナ |
+| 攻撃者が Honeypot のプロセスを掌握 | 最小権限（非 root、capability なし、no-new-privileges、読み取り専用 FS、プロセス数・メモリの上限）、コンテナ隔離 |
+| 大量アクセスによるリソース枯渇 | Redis の処理済みエントリの削除と maxmemory、Honeypot の同時接続数・本文読み込み数の上限、メモリバッファの容量上限、コンテナごとのメモリ上限 |
 | DB 内のパスワードが漏洩 | 平文保存のリスクを認識した上で分析価値を優先。DB アクセス制御 + バックアップ暗号化で保護 |
 | 管理 API への不正アクセス | Basic Auth + ポート公開を 127.0.0.1 限定 + 本番では IP 制限 |
 | ログ内の個人情報（IP）の漏洩 | Dashboard は認証必須、DB は外部非公開 |
@@ -24,7 +27,7 @@ USER honeywatch
 ```
 
 - Honeypot / API / Worker すべて非 root で実行
-- コンテナ内でホスト側のファイルシステムにアクセス不可
+- ホスト側のファイルシステムはマウントしたものだけが見える。マウントしているのは Honeypot の SSH ホストキー用ボリュームと、API の `../data/geoip`（GeoIP の .mmdb、読み取り専用）のみ
 
 ### Honeypot の権限範囲
 
@@ -33,9 +36,13 @@ Honeypot コンテナができることは:
 - Redis Stream にイベントを XADD する
 
 Honeypot コンテナができないことは:
-- PostgreSQL に直接アクセス
+- PostgreSQL / API / Worker / Dashboard への接続（`redis_net` には Redis しかいない）
+- DB や API の認証情報の参照（Honeypot には `env_file` を使わず、Redis と Honeypot の設定だけを渡している）
 - 他コンテナのファイルシステムにアクセス
+- ルートファイルシステムへの書き込み（`read_only`。書けるのは SSH ホストキー用ボリュームと `/tmp` だけ）
 - ホストネットワークへのアクセス
+
+注意: Honeypot が掌握された場合、Redis のパスワードは攻撃者に渡る（Honeypot 自身が使うため）。偽のイベントを投入して Dashboard の内容を汚すことはできる。
 
 ## ネットワーク分離
 
@@ -44,14 +51,15 @@ Honeypot コンテナができないことは:
 | ネットワーク | 参加コンテナ | 用途 |
 |------------|------------|------|
 | honeypot_net | Honeypot | 外部からの攻撃トラフィック受信 |
-| internal_net | 全コンテナ | 内部通信（Redis, DB, API） |
+| redis_net | Redis, Honeypot | Honeypot から Redis へのイベント投入 |
+| internal_net | PostgreSQL, Redis, Worker, API, Dashboard | 管理系の内部通信（Honeypot はつながない） |
 
 ### ポート公開ポリシー
 
 | サービス | バインドアドレス（ホスト:コンテナ） | 理由 |
 |---------|----------------|------|
 | SSH Honeypot | `0.0.0.0:22` → コンテナ 2222 | 攻撃者に公開する必要がある |
-| HTTP Honeypot | `0.0.0.0:80` / `0.0.0.0:8080` → コンテナ 8080 | 攻撃者に公開する必要がある（80 で無差別 Web スキャンも観測） |
+| HTTP Honeypot | `0.0.0.0:80` → コンテナ 8081 / `0.0.0.0:8080` → コンテナ 8080 | 攻撃者に公開する必要がある（80 で無差別 Web スキャンも観測） |
 | 管理 SSH | `0.0.0.0:2200`（SG で自分の IP のみ許可） | ホスト管理用 |
 | API | `127.0.0.1:8000` | 管理者のみアクセス |
 | Dashboard | `127.0.0.1:3000` | 管理者のみアクセス |
@@ -144,28 +152,22 @@ Outbound（更新作業時のみ一時追加し、作業後に削除）:
 
 > **コア機能はアウトバウンドを閉じても停止しない**（コードで確認済み）: 攻撃の受信・収集（インバウンド+ステートフル応答）、DB/Redis（内部通信 `127.0.0.1`）、GeoIP 解決（ローカル `.mmdb` 参照、外部通信なし）、分類・分析・API・Dashboard（ローカル/内部完結）。停止リスクが主にあるのは DNS 宛先の設定ミスのみ。
 
-### 第2層: Docker レベルでの Honeypot 遮断（必須）
+### 第2層: Docker ネットワーク（分離はしているが `internal: true` は使っていない）
 
-Security Group はホスト全体に効くため、「Honeypot コンテナだけ外向きゼロ」は Docker 側で実現する。
+Docker の `internal: true` を付けたネットワークは外部へのルートを持たないが、そのネットワークにしか接続していないコンテナはホストへのポート公開（port mapping）も効かなくなる。
 
-- Honeypot コンテナを **外部に出られないネットワーク**に接続する。`docker-compose.yml` で Honeypot 用ネットワークを `internal: true` にすると、そのネットワークはデフォルトゲートウェイを持たず外部へ出られない。
+現状の `docker-compose.yml` では、`honeypot_net` / `internal_net` のどちらにも `internal: true` を付けていない。
 
-```yaml
-networks:
-  honeypot_net:
-    internal: true   # 外部へのルートを持たない（受信は port mapping で可能）
-  internal_net:
-    internal: true
-```
+- `internal_net` に付けると、API（127.0.0.1:8000）と Dashboard（127.0.0.1:3000）をホストに公開できなくなり、管理 SSH トンネル経由でも Dashboard を見られなくなる。
+- `honeypot_net` に付けると、Honeypot の 22 / 80 / 8080 の公開ができなくなる。
 
-- Honeypot コンテナは `honeypot_net`（外向き不可）と、Redis への通信に必要な範囲のみに接続する。port mapping（`0.0.0.0:22->...`, `80/8080->...`）による**受信は internal ネットワークでも機能する**ため、攻撃トラフィックの観測には影響しない。
-- これにより、万一 Honeypot プロセスが掌握されても、コンテナからインターネットへ出て行く経路（C2 接続・外部スキャン・データ持ち出し）が存在しない。
+Honeypot は `redis_net`（Redis だけ）に分けたため、管理系への経路は無くなった。ただし Honeypot は攻撃を受けるために `honeypot_net`（ポート公開あり、つまり `internal: true` にできない）にもつながっているので、Honeypot から外部への通信はできる。コンテナからの外向き通信の制限は、引き続き第1層（Security Group のアウトバウンド）に依存している。
 
 ### 外向き通信をコンポーネント別に見た許可方針
 
 | コンポーネント | 外向きの必要性（現状） | 方針 |
 |---------------|----------------|------|
-| Honeypot | なし | Docker `internal: true` で外部遮断 |
+| Honeypot | なし | 外部遮断したいが、現状は Security Group のアウトバウンド制限のみ（Docker の `internal: true` は未使用） |
 | Event Worker | なし（通知/AI/GeoIP は未実装） | 外部遮断。Phase 3-4 実装時に 443 を許可 |
 | API | なし（通知/AI は未実装） | 外部遮断。Phase 3-4 実装時に 443 を許可 |
 | Dashboard | なし（API 経由） | 外部遮断 |
@@ -249,7 +251,13 @@ IP アドレスは攻撃分析に不可欠なためそのまま保存します�
 | 軽量ベースイメージ | `python:3.12-slim`（攻撃面を最小化） |
 | 不要パッケージ排除 | `--no-install-recommends` |
 | restart policy | `unless-stopped`（クラッシュ時自動復旧） |
-| read-only FS | 将来的に `read_only: true` を検討 |
+| read-only FS | Honeypot / Worker / API は `read_only: true`（書き込みはボリュームと `/tmp` のみ） |
+| capability | Honeypot / Worker / API は `cap_drop: [ALL]` |
+| 権限昇格の防止 | 全コンテナに `no-new-privileges:true` |
+| リソース上限 | 全コンテナに `mem_limit`、Python コンテナに `pids_limit` |
+| ビルドの再現性 | uv のバージョン固定、`uv sync --locked`、`npm ci` |
+| Dashboard のヘッダー | CSP・`X-Frame-Options`・`X-Content-Type-Options`・`Referrer-Policy`（`docker/nginx-security-headers.conf`） |
+| API ドキュメント | `/docs`・`/openapi.json` は `ENVIRONMENT=development` のときだけ有効 |
 
 ## 既知のリスクと今後の対策
 

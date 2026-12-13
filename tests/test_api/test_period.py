@@ -227,9 +227,7 @@ def _call_endpoint(
     deadline=None,
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
-def test_property_all_endpoints_share_period_conversion(
-    client: TestClient, period: str
-) -> None:
+def test_property_all_endpoints_share_period_conversion(client: TestClient, period: str) -> None:
     """summary/timeline/attack-types/severity/risk-ranking/geo top-ips が
     同一 period に対し同じ (since, until) を repo へ渡す.
 
@@ -260,9 +258,9 @@ def test_property_all_endpoints_share_period_conversion(
             expected = timedelta(days=365) if period == "1y" else _PERIOD_MAP[period]
             # until - since が期待 timedelta とほぼ一致（数秒許容）
             diff = until - since
-            assert abs(diff - expected) <= _TOLERANCE, (
-                f"{url}: period={period} diff={diff} expected={expected}"
-            )
+            assert (
+                abs(diff - expected) <= _TOLERANCE
+            ), f"{url}: period={period} diff={diff} expected={expected}"
 
 
 # =====================================================================
@@ -282,11 +280,7 @@ _RESPONSE_BODY_KEYS = {
 
 # Feature: 5-feat-dashboard-unified-period, Property 3: 不正な period はエラー応答（422）と
 # なり集計を返さない（受理集合を除外した文字列で各ルートが 422、正常レスポンス本体を含まない）。
-@given(
-    period=st.text(min_size=1, max_size=20).filter(
-        lambda s: s not in _ACCEPTED_PERIODS
-    )
-)
+@given(period=st.text(min_size=1, max_size=20).filter(lambda s: s not in _ACCEPTED_PERIODS))
 @settings(
     max_examples=100,
     deadline=None,
@@ -305,14 +299,14 @@ def test_property_invalid_period_returns_422(client: TestClient, period: str) ->
             setattr(repo, method_name, method_mock)
             response = client.get(url, params=params)
 
-        assert response.status_code == 422, (
-            f"{url}: period={period!r} expected 422 got {response.status_code}"
-        )
+        assert (
+            response.status_code == 422
+        ), f"{url}: period={period!r} expected 422 got {response.status_code}"
         # 集計は行われない
         method_mock.assert_not_awaited()
         # 正常レスポンス本体キーを含まない
         body = response.json()
         if isinstance(body, dict):
-            assert not (_RESPONSE_BODY_KEYS & set(body.keys())), (
-                f"{url}: 422 body unexpectedly contains result keys: {body.keys()}"
-            )
+            assert not (
+                _RESPONSE_BODY_KEYS & set(body.keys())
+            ), f"{url}: 422 body unexpectedly contains result keys: {body.keys()}"

@@ -22,7 +22,7 @@ DB を単一の共有 RDS(PostgreSQL) に集約する。
 ### 目指す構成（案）
 
 ```
-Honeypot EC2 A（現行: HTTP :8080 / SSH :22・隔離）
+Honeypot EC2 A（現行: HTTP :80 / :8080 / SSH :22・隔離）
 Honeypot EC2 B（新規: SSH 認証突破後のコマンド計測・隔離）
         │
         │ イベント送信（一方向・DB 資格情報は持たせない）
@@ -134,7 +134,7 @@ postgres を RDS に外出しし、honeypot の分離は任意。
 | 疑似シェル SSH サーバー | `honeypot/ssh_shell.py` | 新規（既存 `ssh.py` は温存） |
 | コマンドイベントモデル | `collector/events.py`（例: `SSHCommandEventData`） | 追記 |
 | コマンド分類（任意・後続） | `detection/classifier.py` | 追記 |
-| 起動切り替え | `honeypot/__init__.py` + docker | 追記 |
+| 起動切り替え | `honeypot/__main__.py`（Honeypot の一覧と起動処理）+ docker | 追記 |
 | DB スキーマ（必要なら） | `db/models.py` + `migrations/` | 追記 |
 
 ポイント:

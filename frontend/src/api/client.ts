@@ -13,6 +13,7 @@ import type {
   EventsResponse,
   GeoTopIPsResponse,
   IpGeoResponse,
+  IpProfile,
   RiskRankingResponse,
   SeveritySummaryResponse,
   TimelineResponse,
@@ -24,6 +25,12 @@ const API_BASE = "/api/v1";
 
 // localStorage に認証情報を保持するキー
 const CREDENTIALS_KEY = "honeywatch_credentials";
+
+/**
+ * API が 401 を返したときに window に通知するイベント名.
+ * App がこれを受け取ってログイン画面に戻す（どの画面・hook で起きても同じ扱いにする）。
+ */
+export const AUTH_EXPIRED_EVENT = "honeywatch:auth-expired";
 
 /** 認証エラー（401）を表す例外 */
 export class AuthError extends Error {
@@ -82,8 +89,9 @@ async function fetchWithAuth(
   });
 
   if (response.status === 401) {
-    // 認証失敗: 保存情報を破棄してログイン画面に戻す
+    // 認証失敗: 保存情報を破棄し、App にログイン画面へ戻すよう通知する
     clearCredentials();
+    window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
     throw new AuthError();
   }
 
@@ -182,6 +190,8 @@ export async function fetchEvents(
   if (filters.source_ip) params.set("source_ip", filters.source_ip);
   if (filters.since) params.set("since", filters.since);
   if (filters.until) params.set("until", filters.until);
+  if (filters.event_type) params.set("event_type", filters.event_type);
+  if (filters.q) params.set("q", filters.q);
   const response = await fetchWithAuth(`${API_BASE}/events?${params}`);
   return response.json();
 }
@@ -220,6 +230,24 @@ export async function fetchRiskRanking(
     `${API_BASE}/analysis/risk-ranking?${params}`
   );
   return response.json();
+}
+
+/**
+ * 指定した Source IP の詳細プロファイル（攻撃履歴の集約 + Risk Score）を取得する.
+ * 該当 IP のイベントが無い場合は null を返す（API は 404）。
+ */
+export async function fetchIpProfile(sourceIp: string): Promise<IpProfile | null> {
+  try {
+    const response = await fetchWithAuth(
+      `${API_BASE}/analysis/ips/${encodeURIComponent(sourceIp)}`
+    );
+    return response.json();
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith("API Error: 404")) {
+      return null;
+    }
+    throw e;
+  }
 }
 
 // === Phase 3: GeoIP（地理情報）API ===

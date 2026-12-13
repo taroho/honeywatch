@@ -145,12 +145,8 @@ async def get_geo_top_ips(
                 "source_ip": source_ip,
                 "event_count": ip["event_count"],
                 # datetime は isoformat 文字列に、None はそのまま null に
-                "first_seen": first_seen.isoformat()
-                if isinstance(first_seen, datetime)
-                else None,
-                "last_seen": last_seen.isoformat()
-                if isinstance(last_seen, datetime)
-                else None,
+                "first_seen": first_seen.isoformat() if isinstance(first_seen, datetime) else None,
+                "last_seen": last_seen.isoformat() if isinstance(last_seen, datetime) else None,
                 "geo": _geo_to_dict(location),
             }
         )
@@ -212,8 +208,4 @@ async def get_country_summary(
     # 国コード単位に再集計（並び順・上限・UNKNOWN 合算は aggregate が担保）
     countries = CountryAggregator.aggregate(ip_counts, resolver, max_countries=1000)
 
-    return {
-        "countries": [
-            {"country_code": cc.country_code, "count": cc.count} for cc in countries
-        ]
-    }
+    return {"countries": [{"country_code": cc.country_code, "count": cc.count} for cc in countries]}

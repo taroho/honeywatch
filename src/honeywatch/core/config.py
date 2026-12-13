@@ -4,6 +4,10 @@
 .env ファイルからの読み込みにも対応。
 """
 
+from typing import Any
+from urllib.parse import quote
+
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,7 +25,9 @@ class DatabaseSettings(BaseSettings):
     @property
     def async_url(self) -> str:
         """SQLAlchemy 用の非同期接続 URL を生成する."""
-        return f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+        return (
+            f"postgresql+asyncpg://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+        )
 
 
 class RedisSettings(BaseSettings):
@@ -32,10 +38,15 @@ class RedisSettings(BaseSettings):
     host: str = "localhost"
     port: int = 6379
     db: int = 0
+    # Redis のパスワード（requirepass）。空なら認証なしで接続する。
+    # docker-compose.yml の Redis は REDIS_PASSWORD が設定されていれば requirepass を有効にする。
+    password: str = ""
 
     @property
     def url(self) -> str:
-        """Redis 接続 URL を生成する."""
+        """Redis 接続 URL を生成する（パスワードを含むためログに出さないこと）."""
+        if self.password:
+            return f"redis://:{quote(self.password, safe='')}@{self.host}:{self.port}/{self.db}"
         return f"redis://{self.host}:{self.port}/{self.db}"
 
 
@@ -64,6 +75,11 @@ class HoneypotSettings(BaseSettings):
     http_port: int = 8080
     # 外部公開ポート（記録用）。None なら http_port を使う。
     http_public_port: int | None = None
+    # 2 つ目の HTTP 待ち受けポート（コンテナ内）と、その外部公開ポート（記録用）。
+    # http_alt_port が None なら待ち受けない。ホストの 80 番をここに転送すると、80 宛てと
+    # 8080 宛てを別々のポートとして記録できる（修正 spec 2.03。以前は両方 8080 で記録していた）。
+    http_alt_port: int | None = None
+    http_alt_public_port: int | None = None
 
     @property
     def ssh_reported_port(self) -> int:
@@ -74,6 +90,18 @@ class HoneypotSettings(BaseSettings):
     def http_reported_port(self) -> int:
         """イベントに記録する HTTP の宛先ポート（公開ポート優先）."""
         return self.http_public_port if self.http_public_port is not None else self.http_port
+
+    @property
+    def http_listeners(self) -> dict[int, int]:
+        """HTTP の待ち受けポート（コンテナ内）→ 記録する宛先ポート の対応表."""
+        listeners = {self.http_port: self.http_reported_port}
+        if self.http_alt_port is not None and self.http_alt_port not in listeners:
+            listeners[self.http_alt_port] = (
+                self.http_alt_public_port
+                if self.http_alt_public_port is not None
+                else self.http_alt_port
+            )
+        return listeners
 
 
 class APISettings(BaseSettings):
@@ -113,11 +141,33 @@ class CredentialSettings(BaseSettings):
     から読み込む。環境変数名は ``CREDENTIAL_MAX_CREDENTIAL_LENGTH``。
     """
 
-    model_config = SettingsConfigDict(env_prefix="CREDENTIAL_")
+    model_config = SettingsConfigDict(env_prefix="CREDENTIAL_", populate_by_name=True)
 
     # 保存時に適用する各フィールドの最大文字数（要件 5.2〜5.4）。
-    # 範囲外の値は max_credential_length property 側で 256 にフォールバックする。
-    max_credential_length_raw: int = 256
+    # 環境変数名は spec どおり CREDENTIAL_MAX_CREDENTIAL_LENGTH。フィールド名由来の
+    # CREDENTIAL_MAX_CREDENTIAL_LENGTH_RAW も後方互換のため受け付ける。
+    # 非整数は検証前に 256 へ置き換え、範囲外の値は max_credential_length property 側で
+    # 256 にフォールバックする（要件 5.4）。
+    max_credential_length_raw: int = Field(
+        default=256,
+        validation_alias=AliasChoices(
+            "CREDENTIAL_MAX_CREDENTIAL_LENGTH",
+            "CREDENTIAL_MAX_CREDENTIAL_LENGTH_RAW",
+            "max_credential_length_raw",
+        ),
+    )
+
+    @field_validator("max_credential_length_raw", mode="before")
+    @classmethod
+    def _fallback_non_integer(cls, value: Any) -> Any:
+        """整数として解釈できない値を既定値 256 に置き換える（要件 5.4）.
+
+        起動時に設定の検証エラーでプロセスが落ちるのを防ぐ。
+        """
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return 256
 
     @property
     def max_credential_length(self) -> int:

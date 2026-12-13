@@ -6,18 +6,19 @@ Phase 1 MVP の実装計画。Honeypot（SSH / HTTP）、イベント収集・�
 
 ## Tasks
 
-- [ ] 1. プロジェクト基盤セットアップ: pyproject.toml 作成、uv 仮想環境構築、`src/honeywatch/` パッケージ構造作成、`core/config.py`（pydantic-settings）、`core/logging.py`（JSON 構造化ログ）、`.env.example`、Ruff / mypy 設定
-- [ ] 2. Docker Compose 環境構築: `docker/docker-compose.yml`（PostgreSQL / Redis）、`docker/Dockerfile`、ネットワーク分離（honeypot_net / internal_net）、ヘルスチェック追加、起動確認
-- [ ] 3. データベース層の実装: `db/session.py`（SQLAlchemy async セッション）、`db/models.py`（AttackEventModel + インデックス）、Alembic 初期化・初期マイグレーション、`db/repositories/attack.py`（CRUD）
-- [ ] 4. イベントキュー（Redis Stream）の実装: `collector/events.py`（AttackEvent / SSHEventData / HTTPEventData モデル）、`collector/handler.py`（EventQueue: publish / consume）、Consumer Group 管理、Redis 接続断リトライ
-- [ ] 5. Event Worker の実装: `tasks/workers.py`（Redis Stream → PostgreSQL）、XREAD / ACK 処理、PostgreSQL 接続断再試行、エントリーポイント（`python -m honeywatch.worker`）、グレースフルシャットダウン
-- [ ] 6. SSH Honeypot の実装: `honeypot/base.py`（BaseHoneypot 抽象クラス）、`honeypot/ssh.py`（asyncssh）、ホストキー自動生成・永続化、認証試行イベント記録、同時100接続対応・タイムアウト30秒、最大10回試行後切断、Redis 断時メモリバッファ
-- [ ] 7. HTTP Honeypot の実装: `honeypot/http.py`（aiohttp）、パス別レスポンス戦略、レスポンスヘッダー偽装（Apache 模倣）、リクエスト情報イベント記録、Redis 断時メモリバッファ
-- [ ] 8. Honeypot エントリーポイント: `honeypot/__main__.py`（一括起動）、シグナルハンドリング（SIGTERM / SIGINT）、クラッシュ時自動再起動、Docker Compose サービス追加
-- [ ] 9. FastAPI REST API の実装: `api/main.py`、`api/deps.py`（DI・認証）、Basic Auth ミドルウェア、dashboard/summary・timeline・top-ips、events（ページネーション・フィルタ）、health（認証不要）、Docker Compose サービス追加
-- [ ] 10. React Dashboard セットアップ: Vite + React + TypeScript、TailwindCSS（ダークテーマ）、API クライアント（Basic Auth 付き fetch）、型定義、Docker Compose サービス追加
-- [ ] 11. Dashboard コンポーネント実装: Header / SummaryCard / AttackTimeline（Recharts） / TopIPsTable / ProtocolChart / RecentEventsTable、カスタム hooks、DashboardPage レイアウト、30秒自動ポーリング
-- [ ] 12. 結合テスト・動作確認: Docker Compose 全サービス起動、SSH テスト接続 → DB 記録確認、HTTP テストリクエスト → DB 記録確認、Dashboard 表示確認、API 認証確認、README.md セットアップ手順記載
+- [x] 1. プロジェクト基盤セットアップ: pyproject.toml 作成、uv 仮想環境構築、`src/honeywatch/` パッケージ構造作成、`core/config.py`（pydantic-settings）、`core/logging.py`（JSON 構造化ログ）、`.env.example`、Ruff / mypy 設定
+- [x] 2. Docker Compose 環境構築: `docker/docker-compose.yml`（PostgreSQL / Redis）、`docker/Dockerfile`、ネットワーク分離（honeypot_net / internal_net）、ヘルスチェック追加、起動確認
+- [x] 3. データベース層の実装: `db/session.py`（SQLAlchemy async セッション）、`db/models.py`（AttackEventModel + インデックス）、Alembic 初期化・初期マイグレーション、`db/repositories/attack.py`（CRUD）
+- [x] 4. イベントキュー（Redis Stream）の実装: `collector/events.py`（AttackEvent / SSHEventData / HTTPEventData モデル）、`collector/handler.py`（EventQueue: publish / consume）、Consumer Group 管理、Redis 接続断リトライ
+- [x] 5. Event Worker の実装: `tasks/workers.py`（Redis Stream → PostgreSQL）、XREAD / ACK 処理、PostgreSQL 接続断再試行、エントリーポイント（`python -m honeywatch.worker`）、グレースフルシャットダウン
+- [x] 6. SSH Honeypot の実装: `honeypot/base.py`（BaseHoneypot 抽象クラス）、`honeypot/ssh.py`（asyncssh）、ホストキー自動生成・永続化、認証試行イベント記録、同時100接続対応・タイムアウト30秒、最大10回試行後切断、Redis 断時メモリバッファ
+  - ※ 「最大10回試行後切断」は未実装（上限到達時はログを出して False を返すのみ）。課題として `docs/known-issues.md` に記載
+- [x] 7. HTTP Honeypot の実装: `honeypot/http.py`（aiohttp）、パス別レスポンス戦略、レスポンスヘッダー偽装（Apache 模倣）、リクエスト情報イベント記録、Redis 断時メモリバッファ
+- [x] 8. Honeypot エントリーポイント: `honeypot/__main__.py`（一括起動）、シグナルハンドリング（SIGTERM / SIGINT）、クラッシュ時自動再起動、Docker Compose サービス追加
+- [x] 9. FastAPI REST API の実装: `api/main.py`、`api/deps.py`（DI・認証）、Basic Auth ミドルウェア、dashboard/summary・timeline・top-ips、events（ページネーション・フィルタ）、health（認証不要）、Docker Compose サービス追加
+- [x] 10. React Dashboard セットアップ: Vite + React + TypeScript、TailwindCSS（ダークテーマ）、API クライアント（Basic Auth 付き fetch）、型定義、Docker Compose サービス追加
+- [x] 11. Dashboard コンポーネント実装: Header / SummaryCard / AttackTimeline（Recharts） / TopIPsTable / ProtocolChart / RecentEventsTable、カスタム hooks、DashboardPage レイアウト、30秒自動ポーリング
+- [x] 12. 結合テスト・動作確認: Docker Compose 全サービス起動、SSH テスト接続 → DB 記録確認、HTTP テストリクエスト → DB 記録確認、Dashboard 表示確認、API 認証確認、README.md セットアップ手順記載
 
 ## Task Dependency Graph
 

@@ -218,9 +218,7 @@ def _start_after_end(draw: st.DrawFn) -> tuple[str, str]:
 # 常にエラーになる
 @given(pair=_start_after_end())
 @settings(max_examples=100, suppress_health_check=[HealthCheck.function_scoped_fixture])
-def test_property_start_after_end_returns_400(
-    client: TestClient, pair: tuple[str, str]
-) -> None:
+def test_property_start_after_end_returns_400(client: TestClient, pair: tuple[str, str]) -> None:
     """start > end の期間は常に 400 を返し、集計（get_ip_counts）を行わない.
 
     Validates: Requirements 5.7

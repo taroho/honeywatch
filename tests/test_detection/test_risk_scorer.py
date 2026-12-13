@@ -37,17 +37,13 @@ def test_score_clamped_at_100() -> None:
 def test_frequency_contributes_to_score() -> None:
     """イベント数が多いほどスコアが高い."""
     low = RiskScorer.calculate(total_events=10, attack_types=["brute_force"], severities=["LOW"])
-    high = RiskScorer.calculate(
-        total_events=200, attack_types=["brute_force"], severities=["LOW"]
-    )
+    high = RiskScorer.calculate(total_events=200, attack_types=["brute_force"], severities=["LOW"])
     assert high > low
 
 
 def test_diversity_contributes_to_score() -> None:
     """攻撃タイプが多様なほどスコアが高い."""
-    single = RiskScorer.calculate(
-        total_events=10, attack_types=["brute_force"], severities=["LOW"]
-    )
+    single = RiskScorer.calculate(total_events=10, attack_types=["brute_force"], severities=["LOW"])
     diverse = RiskScorer.calculate(
         total_events=10,
         attack_types=["brute_force", "port_scan", "http_scan"],
@@ -75,9 +71,7 @@ def test_duplicate_attack_types_counted_once() -> None:
         attack_types=["brute_force", "brute_force", "brute_force"],
         severities=["LOW"],
     )
-    single = RiskScorer.calculate(
-        total_events=10, attack_types=["brute_force"], severities=["LOW"]
-    )
+    single = RiskScorer.calculate(total_events=10, attack_types=["brute_force"], severities=["LOW"])
     assert dup == single
 
 

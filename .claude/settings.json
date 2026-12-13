@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "defaultMode": "plan",
+    "allow": ["Read"],
+    "ask": ["Bash(git add*)", "Bash(git merge*)", "Bash(git commit*)"],
+    "deny": [
+      "Bash(git push*)",
+      "Bash(git pull*)",
+      "Bash(git rebase*)",
+      "Bash(git reset*)",
+      "Bash(git revert*)",
+      "Bash(git checkout*)",
+      "Bash(git switch*)",
+      "Bash(git restore*)",
+      "Bash(git cherry-pick*)",
+      "Bash(git stash*)",
+      "Bash(git clean*)",
+      "Bash(git rm*)",
+      "Bash(git mv*)",
+      "Bash(git clone*)",
+      "Bash(git init*)",
+      "Bash(git branch -*)",
+      "Bash(git branch *)",
+      "Bash(git tag -*)",
+      "Bash(git tag *)",
+      "Bash(git config*)",
+      "Bash(git remote add*)",
+      "Bash(git remote remove*)",
+      "Bash(git remote rm*)",
+      "Bash(git remote set-*)",
+      "Bash(git remote rename*)",
+      "Bash(git submodule*)",
+      "Bash(git worktree*)",
+
+
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/secrets/**)",
+
+
+      "Read(**/*.tfvars)",
+      "Read(**/*.tfstate)",
+      "Read(**/.tfstate.)",
+
+
+      "Bash(docker system prune*)",
+      "Bash(docker volume rm*)",
+      "Bash(docker volume prune*)",
+      "Bash(docker compose down -v*)",
+
+
+      "Bash(gh pr merge*)",
+      "Bash(gh release*)",
+      "Bash(npm publish*)",
+
+
+      "Bash(sudo *)",
+      "Bash(rm:*)",
+      "Bash(unlink:*)",
+      "Bash(mkfs*)",
+      "Bash(dd if=*)"
+    ]
+  },
+  "enabledPlugins": {
+    "security-guidance@claude-plugins-official": true
+  },
+  "language": "japanese",
+  "plansDirectory": ".claude/plans",
+  "alwaysThinkingEnabled": true
+}
